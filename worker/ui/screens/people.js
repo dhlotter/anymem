@@ -3,7 +3,7 @@
 import { emptyState, icon } from "../lib/components.js";
 import { mountDrawer } from "../lib/drawer.js";
 import { attempt, notify, onAction, say, show } from "../lib/dom.js";
-import { ago, count, formatNumber, titleOf } from "../lib/format.js";
+import { ago, count, formatNumber, formatTime, titleOf } from "../lib/format.js";
 import { html } from "../lib/html.js";
 import { hashFor } from "../lib/route.js";
 import { FIELDS, findProfile, parseFacts, pendingCurrent, pendingField, pendingValue, renderFacts, setFact, tagsFor } from "../lib/profile.js";
@@ -20,7 +20,7 @@ export const pendingView = (pending, facts, now, total = pending.length) =>
         const known = Boolean(FIELDS[key]) && Boolean(pendingValue(p));
         return html`<tr><th scope="row">${known ? FIELDS[key][0] : titleOf(p)}</th>${known
           ? html`<td class="decision__was">${facts[key]?.value || pendingCurrent(p) || "not set"}</td><td><strong class="decision__is">${pendingValue(p)}</strong></td>`
-          : html`<td colspan="2" class="muted">Not a profile field change, open it to decide.</td>`}<td class="nowrap">${ago(p.created_at, now)}</td>
+          : html`<td colspan="2" class="muted">Not a profile field change, open it to decide.</td>`}<td class="nowrap" title="${formatTime(p.created_at)}">${ago(p.created_at, now)}</td>
           <td class="cell__act">${known ? html`<button type="button" class="btn btn--primary" data-action="accept" data-id="${p.id}">Accept</button> ` : ""}<button type="button" class="btn" data-action="dismiss" data-id="${p.id}">Dismiss</button> <a class="btn btn--quiet" href="${hashFor("people", { arg: p.id })}">Open</a></td></tr>`;
       })}</tbody></table></div>${total > pending.length ? html`<p class="muted small">Showing the first ${formatNumber(pending.length)} of ${formatNumber(total)}. Accept or dismiss these to see the rest.</p>` : ""}` : html`<p class="muted">${icon("ok")} Nothing is waiting for a decision.</p>`}</section>`;
 

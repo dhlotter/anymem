@@ -472,10 +472,12 @@ test("the write limit lists the tokens that wrote lately and says so when none d
   assert.match(String(limitView({ write_limit: { limit: 40, window_minutes: 10, tokens: [] } })), /Nothing has written in the last 10 minutes/);
 });
 
-test("the probation list folds the rest away and says what happens to each capture", () => {
+test("the probation list is one table, so a sort covers every capture, and it says what happens to each one", () => {
   const entries = Array.from({ length: 10 }, (_, i) => ({ id: `i${i}`, title: `t${i}`, origin: "capture", project: "", created_at: NOW - 50 * DAY, probation_until: NOW + 10 * DAY, days_left: 10 - i, recall_count: i === 0 ? 2 : 0, retires: i !== 3, retire_at: i === 1 ? NOW + 10 * DAY : null }));
   const out = String(probationView({ total: 10, entries }, NOW));
-  assert.match(out, /Show 2 more/);
+  assert.equal(out.match(/<table/g).length, 1, "one table, so a sort or a filter covers every row");
+  assert.equal(out.match(/<tr data-id=/g).length, 10);
+  assert.doesNotMatch(out, /Show \d+ more/);
   assert.match(out, /Stays once the 60 days end\./);
   assert.match(out, /Goes to the trash on \d+ \w+ unless it is recalled\./);
   assert.match(out, /Goes to the trash if it is never recalled\./);

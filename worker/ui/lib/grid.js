@@ -28,6 +28,13 @@ export const ariaSort = (dir) => (dir ? html`aria-sort="${dir}"` : "");
 /** The filters that are set, each one a link that takes it off. The name comes first so a value like capture is never a guess. */
 export const appliedChips = (items) => (items.length ? html`<ul class="applied" aria-label="Filters in use">${items.map((i) => html`<li><a class="applied__chip" href="${i.href}">${i.label} <strong>${i.value}</strong>${icon("close")}<span class="sr"> Remove this filter</span></a></li>`)}</ul>` : "");
 
+/** Put a menu under its funnel. Called when it opens, and again when the table moves under an open menu. */
+export function placeMenu(m, root = document) {
+  const r = root.querySelector(`[popovertarget="${m.id}"]`).getBoundingClientRect();
+  m.style.top = `${Math.round(r.bottom + 4)}px`;
+  m.style.left = `${Math.max(8, Math.min(Math.round(r.left), innerWidth - m.offsetWidth - 8))}px`;
+}
+
 /**
  * Menus open under their funnel, in the top layer so a scrolling table cannot clip them. Call once per screen.
  * In a menu the arrow keys move the choice and do not apply it, and Enter picks the choice (a click, which applies it).
@@ -36,9 +43,7 @@ export function placeMenus(root) {
   root.addEventListener("toggle", (e) => {
     const m = e.target;
     if (e.newState !== "open" || !m.matches?.("[data-menu]")) return;
-    const r = root.querySelector(`[popovertarget="${m.id}"]`).getBoundingClientRect();
-    m.style.top = `${Math.round(r.bottom + 4)}px`;
-    m.style.left = `${Math.max(8, Math.min(Math.round(r.left), innerWidth - m.offsetWidth - 8))}px`;
+    placeMenu(m, root);
     m.querySelector("input:checked, input")?.focus();
   }, true);
   root.addEventListener("keydown", (e) => {

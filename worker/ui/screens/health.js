@@ -34,9 +34,9 @@ export function runsView(runs, now) {
       <thead><tr><th scope="col">Step</th>${cols.map((r) => html`<th scope="col" class="grid-table__run" title="${formatTime(r.started_at)}">${shortDay(new Date(r.started_at).toISOString().slice(0, 10))}${r.job === "manual" ? html`<span class="grid-table__tag">hand</span>` : ""}</th>`)}</tr></thead>
       <tbody>${steps.map((name) => html`<tr><th scope="row">${name}</th>${cols.map((r) => {
         const s = r.steps.find((x) => x.name === name);
-        if (!s) return html`<td class="cell cell--none"><span class="sr">Not run</span></td>`;
+        if (!s) return html`<td class="cell cell--none" data-v="Not run"><span class="sr">Not run</span></td>`;
         const [kind, word] = CELL[s.state] ?? CELL.ok;
-        return html`<td class="cell cell--${kind}" title="${word}${s.headline ? `, ${s.headline}` : ""}">${icon(kind)}<span class="sr">${word}${s.headline ? `, ${s.headline}` : ""}</span></td>`;
+        return html`<td class="cell cell--${kind}" data-v="${word}" title="${word}${s.headline ? `, ${s.headline}` : ""}">${icon(kind)}<span class="sr">${word}${s.headline ? `, ${s.headline}` : ""}</span></td>`;
       })}</tr>`)}</tbody></table></div>
     <details class="fold" open><summary>What the latest run did</summary><dl class="steps">${latest.steps.map((s) => html`<div><dt>${s.name}</dt><dd>${(CELL[s.state] ?? CELL.ok)[1]}${s.headline ? `, ${s.headline}` : ""}${s.more ? ". More to do tomorrow" : ""}${s.ms ? html`<span class="muted"> Took ${formatNumber(s.ms)} ms.</span>` : ""}</dd></div>`)}</dl></details></section>`;
 }
@@ -72,7 +72,7 @@ export const capturesChart = (u, width) =>
 export function limitView(u) {
   const w = u.write_limit;
   return html`<section class="panel" aria-labelledby="wl-h"><h2 class="h2" id="wl-h">Write limit</h2><p class="muted panel__sum">Each token may write ${w.limit} times in a rolling ${w.window_minutes} minutes.</p>
-    ${w.tokens.length ? html`<table class="data"><thead><tr><th scope="col">Token</th><th scope="col">Used now</th><th scope="col" class="num">Resets in</th></tr></thead><tbody>${w.tokens.map((t) => html`<tr><th scope="row">${t.label}</th><td class="left-days"><span class="days">${t.used} of ${w.limit}</span>${shareBar(t.used / w.limit, t.used >= w.limit ? "sbar--soon" : "")}</td><td class="num">${t.resets_in_seconds >= 60 ? `${Math.ceil(t.resets_in_seconds / 60)} min` : `${t.resets_in_seconds} s`}</td></tr>`)}</tbody></table>` : html`<p class="muted">${icon("ok")} Nothing has written in the last ${w.window_minutes} minutes.</p>`}</section>`;
+    ${w.tokens.length ? html`<table class="data"><thead><tr><th scope="col">Token</th><th scope="col">Used now</th><th scope="col" class="num">Resets in</th></tr></thead><tbody>${w.tokens.map((t) => html`<tr><th scope="row">${t.label}</th><td class="left-days"><span class="days">${t.used} of ${w.limit}</span>${shareBar(t.used / w.limit, t.used >= w.limit ? "sbar--soon" : "")}</td><td class="num" data-sort="${t.resets_in_seconds}">${t.resets_in_seconds >= 60 ? `${Math.ceil(t.resets_in_seconds / 60)} min` : `${t.resets_in_seconds} s`}</td></tr>`)}</tbody></table>` : html`<p class="muted">${icon("ok")} Nothing has written in the last ${w.window_minutes} minutes.</p>`}</section>`;
 }
 
 /** The backups the Worker lists (GET /backup), newest first. */
@@ -85,7 +85,7 @@ export function backupItems(reply) {
 
 export const backupsView = (items) =>
   items.length
-    ? html`<div class="scroll" tabindex="0" role="region" aria-label="Backups"><table class="data"><thead><tr><th scope="col">Day</th><th scope="col" class="num">Memories</th><th scope="col" class="num">Size</th><th scope="col"><span class="sr">Download</span></th></tr></thead><tbody>${items.map((b) => html`<tr><th scope="row">${b.day}</th><td class="num">${b.entries === null ? "" : formatNumber(b.entries)}</td><td class="num">${b.size === undefined ? "" : formatBytes(b.size)}</td><td class="cell__act"><a class="btn btn--quiet" href="/backup/${encodeURIComponent(b.day)}" download>Download</a></td></tr>`)}</tbody></table></div>`
+    ? html`<div class="scroll" tabindex="0" role="region" aria-label="Backups"><table class="data"><thead><tr><th scope="col">Day</th><th scope="col" class="num">Memories</th><th scope="col" class="num">Size</th><th scope="col"><span class="sr">Download</span></th></tr></thead><tbody>${items.map((b) => html`<tr><th scope="row">${b.day}</th><td class="num">${b.entries === null ? "" : formatNumber(b.entries)}</td><td class="num" data-sort="${b.size ?? ""}">${b.size === undefined ? "" : formatBytes(b.size)}</td><td class="cell__act"><a class="btn btn--quiet" href="/backup/${encodeURIComponent(b.day)}" download>Download</a></td></tr>`)}</tbody></table></div>`
     : emptyState("No backup yet", "The nightly job writes one a day into the backup bucket.");
 
 const countList = (title, counts) => {

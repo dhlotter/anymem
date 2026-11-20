@@ -24,7 +24,6 @@ const RANGES = [["30", "30 days"], ["90", "90 days"], ["365", "1 year"]];
 /** The phrase with its first letter in lower case, so a label and a phrase read as one sentence. A word that starts with a capital and goes on in capitals keeps it. */
 const lowerFirst = (text) => (/^[A-Z][a-z]/.test(text) ? `${text[0].toLowerCase()}${text.slice(1)}` : text);
 const TABS = [["growth", "Growth"], ["recall", "Recall"], ["tools", "Tools"], ["probation", "Probation"]];
-const SOON = 8; // rows of the probation list shown before the rest fold away
 
 /** The checks that need a look, then the quiet ones. */
 export function statusView(home) {
@@ -187,12 +186,10 @@ export function probationView(p, now, sort = "left") {
   const row = (e) => html`<tr data-id="${e.id}"><th scope="row" class="mem__cell"><a class="mem__title" href="${hashFor("home", { arg: e.id })}">${truncate(e.title, 60)}</a></th><td class="num">${formatNumber(e.recall_count)}</td><td class="left-days"><span class="days">${e.days_left} ${e.days_left === 1 ? "day" : "days"}</span>${shareBar(e.days_left / 60)}</td><td class="fate">${!e.retires ? "Stays, the nightly job never retires this one." : e.recall_count > 0 ? "Stays once the 60 days end." : e.retire_at ? `Goes to the trash on ${shortDay(new Date(e.retire_at).toISOString().slice(0, 10))} unless it is recalled.` : "Goes to the trash if it is never recalled."}</td></tr>`;
   const entries = sort === "recalled" ? [...p.entries].sort((a, b) => b.recall_count - a.recall_count || a.days_left - b.days_left) : p.entries;
   const head = html`<thead><tr><th scope="col" class="th">Memory</th><th scope="col" class="th num" ${ariaSort(sort === "recalled" ? "descending" : "")}>${sorter("recalled", "Recalled")}</th><th scope="col" class="th" ${ariaSort(sort === "left" ? "ascending" : "")}>${sorter("left", "Days left")}</th><th scope="col" class="th">What happens</th></tr></thead>`;
-  const first = entries.slice(0, SOON);
-  const more = entries.slice(SOON);
   return html`<section class="panel" aria-labelledby="prob-h"><div class="panel__head"><h2 class="h2" id="prob-h">On probation</h2></div>
     <p class="muted panel__sum">${count(p.total, "captured memory", "captured memories")} on probation. A capture that gets recalled stays. One nobody recalls goes to the trash 60 days after it was saved.</p>
-    <div class="scroll" tabindex="0" role="region" aria-label="Captures on probation"><table class="data data--grid is-clickable data--prob">${head}<tbody>${first.map(row)}</tbody></table></div>
-    ${more.length ? html`<details class="fold"><summary>Show ${more.length} more</summary><div class="scroll" tabindex="0" role="region" aria-label="More captures on probation"><table class="data data--grid is-clickable data--prob">${head}<tbody>${more.map(row)}</tbody></table></div></details>` : ""}${p.total > p.entries.length ? html`<p class="muted small">The list shows the first ${p.entries.length} of ${formatNumber(p.total)}.</p>` : ""}</section>`;
+    <div class="scroll" tabindex="0" role="region" aria-label="Captures on probation"><table class="data data--grid is-clickable data--prob">${head}<tbody>${entries.map(row)}</tbody></table></div>
+    ${p.total > p.entries.length ? html`<p class="muted small">The list shows the first ${p.entries.length} of ${formatNumber(p.total)}.</p>` : ""}</section>`;
 }
 
 /** The ask or remember box and a few things worth asking about. */

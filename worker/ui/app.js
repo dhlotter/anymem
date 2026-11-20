@@ -1,6 +1,7 @@
 // The dashboard. One page, hash routes, one small module per screen, and the shell around them.
 import { request } from "./lib/api.js";
 import { hashFor, parseHash } from "./lib/route.js";
+import { watchTables } from "./lib/tablekit.js";
 import { createShell } from "./shell.js";
 import * as activity from "./screens/activity.js";
 import * as audit from "./screens/audit.js";
@@ -51,6 +52,7 @@ main.addEventListener("click", (e) => {
 });
 
 addEventListener("hashchange", route);
+watchTables(); // every table gets the same clickable headers, whichever screen drew it
 shell.refresh();
 route();
 
