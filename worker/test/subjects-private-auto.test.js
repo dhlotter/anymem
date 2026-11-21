@@ -149,10 +149,10 @@ test("assignment decides the same for a memory that already belongs to a private
   const { app, pip, garden } = await privateWorld();
   const id = await plain(app, "Notes from the weekend.");
   await about(app, id, pip);
-  const found = await assignMemory(app.env, { id, content: "We sat in the garden all day." });
+  const found = await assignMemory(app.env, { id, content: "We sat in the garden all day.", name: "garden-day" });
   assert.deepEqual(found.links, [], "the person's private link is kept private");
   const other = await plain(app, "We sat in the garden all day.");
-  const free = await assignMemory(app.env, { id: other, content: "We sat in the garden all day." });
+  const free = await assignMemory(app.env, { id: other, content: "We sat in the garden all day.", name: "garden-day" });
   assert.deepEqual(free.links.map((l) => l.subject_id), [garden], "and a memory with no private link is linked as before");
 });
 
@@ -179,7 +179,7 @@ test("the write step itself refuses a shared link when a person made the memory 
   // The decision (garden, shared) is made on a memory with no private link. The person links it to Pip before the batch runs.
   const racing = { prepare: (sql) => real.prepare(sql), batch: async (list) => (await about(app, id, pip), real.batch(list)) };
   const counters = createCounters(real, now);
-  await afterSubjects({ ...app.env, DB: racing }, { id, content: "We sat in the garden all day.", neighbours: [], now, counters });
+  await afterSubjects({ ...app.env, DB: racing }, { id, content: "We sat in the garden all day.", name: "garden-day", neighbours: [], now, counters });
   const rows = (await real.prepare("SELECT target_id FROM links WHERE source_id = ? ORDER BY target_id").bind(id).all()).results.map((r) => r.target_id);
   assert.deepEqual(rows, [pip]);
   assert.ok(!rows.includes(garden));
@@ -195,11 +195,11 @@ test("every system link and its audit row are written in one batch, and a failin
   const real = app.env.DB;
   const down = { prepare: (sql) => real.prepare(sql), batch: (list) => (list.some((s) => /INTO audit/.test(s.sql)) ? Promise.reject(new Error("d1 down")) : real.batch(list)) };
   const counters = createCounters(real, now);
-  await afterSubjects({ ...app.env, DB: down }, { id, content: "Pip went out.", neighbours: [], now, counters });
+  await afterSubjects({ ...app.env, DB: down }, { id, content: "Pip went out.", name: "pip-went-out", neighbours: [], now, counters });
   assert.deepEqual((await real.prepare("SELECT target_id FROM links WHERE source_id = ?").bind(id).all()).results, [], "no link without its row");
   await counters.flush();
   assert.equal((await real.prepare("SELECT count FROM counters WHERE name = 'subjects.failed'").first()).count, 1);
-  await afterSubjects(app.env, { id, content: "Pip went out.", neighbours: [], now, counters: createCounters(real, now) });
+  await afterSubjects(app.env, { id, content: "Pip went out.", name: "pip-went-out", neighbours: [], now, counters: createCounters(real, now) });
   assert.deepEqual((await real.prepare("SELECT target_id FROM links WHERE source_id = ?").bind(id).all()).results.map((r) => r.target_id), [pip]);
   assert.equal((await real.prepare("SELECT COUNT(*) AS n FROM audit WHERE route = 'assign.link'").first()).n, 1);
 });
@@ -220,7 +220,7 @@ test("a link the batch did not make leaves no audit row that says it did", async
     batch: (l) => real.batch(l),
   };
   const counters = createCounters(real, now);
-  await afterSubjects({ ...app.env, DB: racing }, { id, content: "Pip and Dana", neighbours: [], now, counters });
+  await afterSubjects({ ...app.env, DB: racing }, { id, content: "Pip and Dana", name: "pip-and-dana", neighbours: [], now, counters });
   assert.equal((await real.prepare("SELECT COUNT(*) AS n FROM links WHERE source_id = ?").bind(id).first()).n, 1);
   assert.equal((await real.prepare("SELECT COUNT(*) AS n FROM audit WHERE route = 'assign.link'").first()).n, 1, "one row for the one link");
 });

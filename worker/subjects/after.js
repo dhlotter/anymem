@@ -55,10 +55,10 @@ const confText = (c) => (Number.isInteger(c) ? c.toFixed(1) : String(c));
  * propose replaces the proposal step, for tests.
  * @returns {Promise<void>}
  */
-export async function afterSubjects(env, { id, content, neighbours = [], hint, actor, origin, now, counters, propose }) {
+export async function afterSubjects(env, { id, content, name, neighbours = [], hint, actor, origin, now, counters, propose }) {
   if (!autoOn(env)) return;
   try {
-    const found = await assignMemory(env, { id, content, neighbours, origin, actor });
+    const found = await assignMemory(env, { id, content, name, neighbours, origin, actor });
     // The links and their audit rows go in one batch, so a failure leaves neither, and a link that was not made leaves no row.
     const ts = now();
     const statements = [];

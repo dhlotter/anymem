@@ -12,7 +12,8 @@ Fixes from a review of the live store, the logs and the code. The Worker and the
 6. **Capture failures show.** Doctor reads the capture log and warns when most recent extraction runs failed. The log now holds the error `claude` printed on standard output, a failing run waits for the Stop interval before it tries again, and a save waits 90 seconds for the Worker, not 30.
 7. **Doctor checks the harnesses used here.** A harness whose hook has run on this machine and whose own check now fails is a warning. The capsule line no longer says "5 of 4".
 8. **Subject proposals.** A longer group name that holds an existing subject as a whole word is not proposed (`app-android-fieldnotes` beside `fieldnotes`).
-9. **Dashboard.** Every table sorts and filters from its headers. Home no longer shows "found nothing" for recall calls, which was always zero because a call always returns its closest memories. The quiet rate is the figure to read.
+9. **Assignment looks at where a name stands.** A subject named in a memory's name links at 1.0. A mention only in the body links at 0.75 with a second term of the same subject, or at 0.6 with two neighbour votes, and not at all on its own. A 2 character name is a body signal only. A private subject still links on a bare mention. This ran on the author's store from 2026-11-20 and is in the repo from this version.
+10. **Dashboard.** Every table sorts and filters from its headers. Home no longer shows "found nothing" for recall calls, which was always zero because a call always returns its closest memories. The quiet rate is the figure to read.
 
 ## [2.3.0] 2026-11-04
 

@@ -37,7 +37,7 @@ test("a device token is refused and an anonymous call is too", async () => {
 
 test("it works with both flags off, shows the links it would make, and writes nothing", async () => {
   const { app, pip } = await world();
-  const id = await mem(app, "Pip chewed the sofa while we were out");
+  const id = await mem(app, "---\nname: pip-chewed-the-sofa\ndescription: The sofa lost a corner\n---\nPip chewed the sofa while we were out");
   const quiet = await mem(app, distinct(1));
   const before = [await table(app, "links"), await table(app, "memories"), await table(app, "link_rejections"), await table(app, "counters"), await table(app, "memory_keys")];
   const res = await app.call(PATH);
@@ -55,7 +55,7 @@ test("it works with both flags off, shows the links it would make, and writes no
 
 test("it shows the same on a Worker with both flags on", async () => {
   const { app } = await world({ SUBJECTS: "on", SUBJECTS_AUTO: "on" });
-  await mem(app, "Pip chewed the sofa while we were out");
+  await mem(app, "---\nname: pip-chewed-the-sofa\ndescription: The sofa lost a corner\n---\nPip chewed the sofa while we were out");
   assert.equal((await app.call(PATH)).json.memories[0].links[0].slug, "pip");
 });
 

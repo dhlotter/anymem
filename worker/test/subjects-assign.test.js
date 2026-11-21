@@ -29,7 +29,12 @@ async function subject(app, { aliases = [], ...rest }) {
   return id;
 }
 
-const assign = (app, id, content, extra = {}) => assignMemory(app.env, { id, content, now, ...extra });
+/**
+ * The text is also given as the memory's name, so a term in it is a name hit, which links on its own at confidence 1. Most tests here
+ * are about what happens once a subject matched. The tests of a mention that is only in the body call assignBody.
+ */
+const assign = (app, id, content, extra = {}) => assignMemory(app.env, { id, content, name: content, now, ...extra });
+const assignBody = (app, id, content, extra = {}) => assignMemory(app.env, { id, content, name: "", now, ...extra });
 const slugs = (r) => r.links.map((l) => l.slug);
 const linksOf = async (app, id) => (await app.env.DB.prepare("SELECT target_id, link_type, made_by, confidence FROM links WHERE source_id = ? ORDER BY target_id").bind(id).all()).results.map((r) => ({ ...r }));
 const auditRows = async (app) => (await app.env.DB.prepare("SELECT * FROM audit WHERE actor_kind = 'system' ORDER BY id").all()).results;
@@ -81,13 +86,51 @@ test("the match is on whole words: Pip does not match Pipeline, but Pip's and a 
   }
 });
 
-test("a name or alias shorter than 3 characters never matches", async () => {
+test("a name or alias of 1 or 2 characters never matches on its own, in the name or the body", async () => {
   const app = await createApp();
   await subject(app, { slug: "jo", kind: "person", name: "Jo", aliases: ["j", "ab", "xy"] });
   const id = await mem(app, "x");
   assert.deepEqual((await assign(app, id, "Jo and j and ab and xy came by")).links, []);
   await app.env.DB.prepare("UPDATE subjects SET aliases = ? WHERE slug = 'jo'").bind(JSON.stringify(["joe"])).run();
   assert.deepEqual(slugs(await assign(app, id, "Joe came by")), ["jo"], "three characters is enough");
+});
+
+test("a term in the memory's name links on its own, a term only in the body needs a second term or two neighbour votes", async () => {
+  const { app, members, strangers, id } = await votingWorld();
+  await app.env.DB.prepare("UPDATE subjects SET aliases = ? WHERE slug = 'cottage'").bind(JSON.stringify(["the lake house"])).run();
+  // "our Cottage" on purpose: "the Cottage" is the subject's name as well as its slug, which counts as two terms
+  const body = "We drove up and our Cottage roof was fine";
+  assert.deepEqual((await assignMemory(app.env, { id, content: body, name: "cottage-roof-check", now })).links.map((l) => [l.slug, l.confidence, l.how]), [["cottage", 1, "alias"]], "in the name");
+  assert.deepEqual((await assignBody(app, id, body)).links, [], "a passing mention in the body links nothing");
+  assert.deepEqual((await assignBody(app, id, "The Cottage, the lake house, needs paint")).links.map((l) => [l.slug, l.confidence]), [["cottage", 0.75]], "two terms of the same subject");
+  const oneVote = near([members[0], strangers[0], strangers[1]], [0.9, 0.8, 0.7]);
+  assert.deepEqual((await assignBody(app, id, body, { neighbours: oneVote })).links, [], "one neighbour vote is not enough");
+  const twoVotes = near([members[0], members[1], strangers[0]], [0.9, 0.8, 0.7]);
+  assert.deepEqual((await assignBody(app, id, body, { neighbours: twoVotes })).links.map((l) => [l.slug, l.confidence, l.how]), [["cottage", 0.6, "alias"]], "two votes back the mention");
+});
+
+test("a 2 character name is only a body signal: it links with two neighbour votes and never from the memory's name", async () => {
+  const app = await createApp();
+  const card = await subject(app, { slug: "jo", kind: "person", name: "Jo" });
+  const members = [];
+  for (let i = 0; i < 2; i++) {
+    members.push(await mem(app, `Lunch note ${i}`));
+    await about(app, members[i], card);
+  }
+  const id = await mem(app, "x");
+  const votes = near(members, [0.9, 0.8]);
+  assert.deepEqual((await assignBody(app, id, "Jo came by")).links, []);
+  assert.deepEqual((await assignMemory(app.env, { id, content: "came by for lunch", name: "jo-came-by", now })).links, [], "in the name it is still not a name hit");
+  assert.deepEqual((await assignBody(app, id, "Jo came by", { neighbours: votes })).links.map((l) => [l.slug, l.confidence]), [["jo", 0.6]]);
+});
+
+test("a bare body mention of a private subject links, because hiding the memory matters more than a wrong link", async () => {
+  const app = await createApp();
+  await subject(app, { slug: "wren", kind: "pet", name: "Wren", scope: "private" });
+  await subject(app, { slug: "otto", kind: "pet", name: "Otto" });
+  const id = await mem(app, "x");
+  assert.deepEqual((await assignBody(app, id, "Otto slept all day")).links, [], "the same mention of a shared subject links nothing");
+  assert.deepEqual((await assignBody(app, id, "Wren slept all day")).links.map((l) => [l.slug, l.confidence]), [["wren", 0.6]]);
 });
 
 test("only active and stale subjects match, proposed and retired ones do not", async () => {
@@ -295,13 +338,13 @@ test("deciding costs at most 3 reads, and the whole step at most 12 subrequests 
   const { app, members, strangers, id } = await votingWorld();
   for (const slug of ["alpha", "bravo", "charlie"]) await subject(app, { slug, kind: "topic", name: slug });
   const c = counted(app.env.DB);
-  const decided = await assignMemory({ DB: c.db }, { id, content: "alpha bravo charlie", neighbours: near([members[0], members[1], members[2], strangers[0], strangers[1]], [0.9, 0.9, 0.9, 0.9, 0.9]) });
+  const decided = await assignMemory({ DB: c.db }, { id, content: "alpha bravo charlie", name: "alpha-bravo-charlie", neighbours: near([members[0], members[1], members[2], strangers[0], strangers[1]], [0.9, 0.9, 0.9, 0.9, 0.9]) });
   assert.equal(decided.links.length, 3);
   assert.ok(c.seen.calls <= 3, `reads ${c.seen.calls}`);
 
   const again = counted(app.env.DB);
   const counters = createCounters(app.env.DB, now);
-  await afterSubjects({ ...ON, DB: again.db }, { id, content: "alpha bravo charlie and one more word cottage", neighbours: near([members[0], members[1], members[2], strangers[0], strangers[1]], [0.9, 0.9, 0.9, 0.9, 0.9]), now, counters });
+  await afterSubjects({ ...ON, DB: again.db }, { id, content: "alpha bravo charlie and one more word cottage", name: "alpha-bravo-charlie", neighbours: near([members[0], members[1], members[2], strangers[0], strangers[1]], [0.9, 0.9, 0.9, 0.9, 0.9]), now, counters });
   assert.equal((await linksOf(app, id)).length, 3);
   assert.ok(again.seen.calls <= 12, `subrequests ${again.seen.calls}`);
 });
@@ -314,7 +357,7 @@ test("the step with a vote read, an ambiguous name and three links still fits in
   const id = await mem(app, "x");
   const strangers = await Promise.all([1, 2, 3].map((i) => mem(app, `stranger ${i}`)));
   const c = counted(app.env.DB);
-  await afterSubjects({ ...ON, DB: c.db }, { id, content: "alpha bravo charlie rowan", neighbours: near(strangers, [0.9, 0.8, 0.7]), now, counters: createCounters(app.env.DB, now) });
+  await afterSubjects({ ...ON, DB: c.db }, { id, content: "alpha bravo charlie rowan", name: "alpha-bravo-charlie", neighbours: near(strangers, [0.9, 0.8, 0.7]), now, counters: createCounters(app.env.DB, now) });
   assert.equal((await linksOf(app, id)).length, 3);
   assert.equal((await auditRows(app)).length, 4);
   assert.ok(c.seen.calls <= 12, `subrequests ${c.seen.calls}`);
@@ -341,7 +384,7 @@ test("with both flags on the step writes system links and one audit row for each
   const pip = await subject(app, { slug: "pip", kind: "pet", name: "Pip" });
   const id = await mem(app, "x");
   const counters = createCounters(app.env.DB, now);
-  await afterSubjects({ ...app.env, ...ON }, { id, content: "Pip is here", neighbours: [], now, counters });
+  await afterSubjects({ ...app.env, ...ON }, { id, content: "Pip is here", name: "pip-is-here", neighbours: [], now, counters });
   assert.deepEqual(await linksOf(app, id), [{ target_id: pip, link_type: "about", made_by: "system", confidence: 1 }]);
   const [row, ...rest] = await auditRows(app);
   assert.equal(rest.length, 0);
@@ -384,7 +427,7 @@ test("the hint goes to the proposal step only when nothing was linked", async ()
   const propose = async (env, args) => calls.push(args);
   const hint = { name: "Wren", kind: "pet" };
   const linked = await mem(app, "a");
-  await afterSubjects({ ...app.env, ...ON }, { id: linked, content: "Pip and Wren", neighbours: [], hint, now, counters: createCounters(app.env.DB, now), propose });
+  await afterSubjects({ ...app.env, ...ON }, { id: linked, content: "Pip and Wren", name: "pip-and-wren", neighbours: [], hint, now, counters: createCounters(app.env.DB, now), propose });
   assert.deepEqual(calls, [], "something was linked, so no proposal");
   const lonely = await mem(app, "b");
   await afterSubjects({ ...app.env, ...ON }, { id: lonely, content: "Wren is new", neighbours: [], hint, now, counters: createCounters(app.env.DB, now), propose });
@@ -428,7 +471,7 @@ test("a card or memory that vanishes between the read and the write counts as fa
     batch: (list) => real.batch(list),
   };
   const counters = createCounters(real, now);
-  await afterSubjects({ ...ON, DB: racing }, { id, content: "Pip and Dana", neighbours: [], now, counters });
+  await afterSubjects({ ...ON, DB: racing }, { id, content: "Pip and Dana", name: "pip-and-dana", neighbours: [], now, counters });
   assert.equal(reads, 1);
   assert.deepEqual((await linksOf(app, id)).map((l) => l.target_id), [dana]);
   await counters.flush();
@@ -443,11 +486,13 @@ async function pipelineApp(env = ON, answers = {}) {
   return app;
 }
 const linkRows = async (app, id) => (await app.call(`/links?id=${id}`)).json.links;
+/** A memory named after Pip, so the write path links it on the name alone. */
+const NAMED_PIP = "---\nname: pip-chewed-the-sofa\ndescription: The sofa lost a corner\n---\nIt happened on the day we moved.";
 
 test("a write that names a subject gets a system link, and the reply does not wait for it", async () => {
   const app = await pipelineApp();
   const pip = await subject(app, { slug: "pip", kind: "pet", name: "Pip" });
-  const res = await put(app, "Pip chewed the sofa again");
+  const res = await put(app, NAMED_PIP);
   assert.equal(res.status, 200);
   assert.deepEqual(Object.keys(res.json).sort(), ["id", "ok", "status", "tags"], "the reply has no subject fields");
   const links = await linkRows(app, res.json.id);
@@ -460,27 +505,27 @@ test("with SUBJECTS_AUTO off a write links nothing, and nothing new is audited",
   for (const env of [{ SUBJECTS: "on" }, { SUBJECTS_AUTO: "on" }, {}]) {
     const app = await pipelineApp(env);
     await subject(app, { slug: "pip", kind: "pet", name: "Pip" });
-    const res = await put(app, "Pip chewed the sofa again");
+    const res = await put(app, NAMED_PIP);
     assert.deepEqual(await linkRows(app, res.json.id), [], JSON.stringify(env));
     assert.deepEqual(await auditRows(app), []);
   }
 });
 
-test("a capture that updates a memory in place is matched by name too", async () => {
+test("a capture that updates a memory in place is matched by its new text too", async () => {
   const app = await pipelineApp();
-  const pip = await subject(app, { slug: "pip", kind: "pet", name: "Pip" });
+  const pip = await subject(app, { slug: "pip", kind: "pet", name: "Pip", aliases: ["the terrier"] });
   const first = await put(app, "---\nname: dog-walk\ndescription: A walk\n---\nWe walked along the river", { source: "session-capture" });
   assert.deepEqual(await linkRows(app, first.json.id), []);
   app.clock.t += 1000;
-  const again = await put(app, "---\nname: dog-walk\ndescription: A walk\n---\nWe walked along the river with Pip", { source: "session-capture" });
+  const again = await put(app, "---\nname: dog-walk\ndescription: A walk\n---\nWe walked along the river with Pip, the terrier", { source: "session-capture" });
   assert.equal(again.json.updated, true);
-  assert.deepEqual((await linkRows(app, again.json.id)).map((l) => l.other_id), [pip]);
+  assert.deepEqual((await linkRows(app, again.json.id)).map((l) => [l.other_id, l.confidence]), [[pip, 0.75]], "an update has no neighbours, so two terms of the subject in the body carry it");
 });
 
 test("removing a system link writes a rejection, and the next write of that memory does not remake it", async () => {
   const app = await pipelineApp();
   const pip = await subject(app, { slug: "pip", kind: "pet", name: "Pip" });
-  const body = (extra) => `---\nname: dog-walk\ndescription: A walk\n---\nWe walked along the river ${extra} with Pip`;
+  const body = (extra) => `---\nname: pip-walk\ndescription: A walk\n---\nWe walked along the river ${extra} with Pip`;
   const first = await put(app, body("once"), { source: "session-capture" });
   assert.equal((await linkRows(app, first.json.id)).length, 1);
   const gone = await app.call("/unlink", { method: "POST", body: { source_id: first.json.id, target_id: pip, type: "about" } });
@@ -497,7 +542,7 @@ test("removing a system link writes a rejection, and the next write of that memo
 test("a device token cannot remove a link the system made", async () => {
   const app = await pipelineApp();
   const pip = await subject(app, { slug: "pip", kind: "pet", name: "Pip" });
-  const res = await put(app, "Pip chewed the sofa");
+  const res = await put(app, NAMED_PIP);
   const d = await device(app, { allowPrivate: true });
   const refused = await app.call("/unlink", { method: "POST", token: d.token, body: { source_id: res.json.id, target_id: pip, type: "about" } });
   assert.equal(refused.status, 403);
@@ -507,7 +552,7 @@ test("a device token cannot remove a link the system made", async () => {
 test("a system audit row shows in GET /audit, in the filters and in the dashboard facets, as the caller Anymem", async () => {
   const app = await pipelineApp();
   await subject(app, { slug: "pip", kind: "pet", name: "Pip" });
-  await put(app, "Pip chewed the sofa");
+  await put(app, NAMED_PIP);
   const all = (await app.call("/audit")).json.entries;
   const mine = all.find((e) => e.actor_kind === "system");
   assert.equal(mine.harness, "system");

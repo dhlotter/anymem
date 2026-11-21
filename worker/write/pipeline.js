@@ -146,7 +146,7 @@ async function run({ env, ctx, now, actorId, actorKind, memoryIds }, w, counters
       memoryIds.push(entry.id);
       counters.bump("capture.updated_in_place");
       // An update in place has no neighbours, so only the name match can link it.
-      ctx.waitUntil(afterWrite(env, entry.id, now, { content: textOf(parsed), neighbours: [], hint: w.subject, actor, origin: w.origin }));
+      ctx.waitUntil(afterWrite(env, entry.id, now, { content: textOf(parsed), name: parsed.name ?? "", neighbours: [], hint: w.subject, actor, origin: w.origin }));
       return { status: 200, body: { ok: true, id: entry.id, status: entry.status, tags: entry.tags, updated: true } };
     }
   }
@@ -214,6 +214,6 @@ async function run({ env, ctx, now, actorId, actorKind, memoryIds }, w, counters
   }
 
   // 10
-  ctx.waitUntil(afterWrite(env, entry.id, now, { content: textOf(parsed), neighbours, hint: w.subject, actor, origin: w.origin }));
+  ctx.waitUntil(afterWrite(env, entry.id, now, { content: textOf(parsed), name: parsed.name ?? "", neighbours, hint: w.subject, actor, origin: w.origin }));
   return { status: 200, body };
 }

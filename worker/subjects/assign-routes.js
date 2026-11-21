@@ -47,7 +47,7 @@ export async function assignPreview({ env, url, now, memoryIds }) {
       // The memory is in the index already, so it is its own nearest neighbour. assignMemory leaves it out.
       const found = await findNeighbours(env, { name: m.name, description: m.description, body: m.body, content: [m.description, m.body].join("\n") }, now, 10, m.project ?? "");
       const neighbours = await withoutCards(env, found.filter((n) => n.id !== m.id));
-      const result = await assignMemory(env, { id: m.id, content: [m.description, m.body].filter(Boolean).join("\n"), neighbours, origin: "capture", now, dry: true });
+      const result = await assignMemory(env, { id: m.id, content: [m.description, m.body].filter(Boolean).join("\n"), name: m.name ?? "", neighbours, origin: "capture", now, dry: true });
       entry.links = result.links.map((l) => ({ slug: l.slug, confidence: l.confidence, how: l.how }));
       entry.ambiguous = result.ambiguous;
       entry.skipped = result.skipped;

@@ -50,7 +50,7 @@ An honest, true line is sometimes refused too. A line that adds up two numbers, 
 
 After a memory is saved and the reply has gone, the Worker looks at which subjects it is about. This happens in the background, so saving is no slower.
 
-1. **By name.** The subject's slug, its name and its aliases are looked for in the memory as whole words. Pip matches "Pip's bowl" but not "Pipeline". A name of fewer than 3 characters never matches. A match is certain, confidence 1.0.
+1. **By name.** The subject's slug, its name and its aliases are looked for in the memory as whole words. Pip matches "Pip's bowl" but not "Pipeline". A subject named in the memory's own name is certain, confidence 1.0. A mention only in the text may be in passing, so it links only with a second name of the same subject there (0.75) or when two of the nearest memories already belong to the subject (0.6). A name of 2 characters only ever counts as such a mention, and a private subject links on any mention.
 2. **By neighbours.** If at least 3 of the 5 closest memories already belong to the same subject, and the closest of them is at least 0.6 similar, the memory is linked with a lower confidence. A link below 0.5 is never made.
 3. **A name two subjects share links to neither.** If Rowan is the name of a dog and of a colleague, a memory that says only "Rowan" is left alone, and the audit shows an `assign.ambiguous` row. A name that only one of them has settles it.
 4. **Never again.** A link you refuse is never made again. See below.
