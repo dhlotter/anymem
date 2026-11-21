@@ -354,10 +354,14 @@ test("undo after a replace reopens the old memory", async () => {
   assert.equal(await liveCount(app), 2);
 });
 
-test("a capture and an explicit write follow the same contradiction rule", async () => {
-  const { app, old } = await withOldFact(NEW_WINS);
+test("an automatic capture never replaces a memory and asks the model nothing about a contradiction", async () => {
+  const { app, model, old } = await withOldFact(NEW_WINS);
   const res = await putCapture(app, NEW_FACT);
-  assert.deepEqual(res.json.replaced, { id: old.id, reason: "contradiction" });
+  assert.equal(res.json.replaced, undefined);
+  assert.equal(res.json.kept_both, undefined);
+  assert.equal(model.calls("contradiction-detect").length, 0);
+  assert.equal((await status(app, old.id)).valid_until, null, "the old memory stays live");
+  assert.equal(await liveCount(app), 2);
 });
 
 // ---------------------------------------------------------------- profile and person
@@ -385,10 +389,10 @@ test("profile and person writes still refuse an exact duplicate and update the s
   assert.equal(await liveCount(app), 1);
 });
 
-test("a capture never replaces a profile memory", async () => {
+test("a write that contradicts a profile memory never replaces it", async () => {
   const { app, model } = await setup({ "contradiction-detect": { match: 1 }, "contradiction-confirm": NEW_WINS });
   await put(app, OLD_FACT, { source: "profile" });
-  const res = await putCapture(app, NEW_FACT);
+  const res = await put(app, NEW_FACT);
   assert.equal(res.json.kept_both.reason, "pinned");
   assert.equal(model.calls("contradiction-confirm").length, 0);
 });

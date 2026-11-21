@@ -94,6 +94,7 @@ check("select keeps a hit that matched a name in the prompt", names(rec.select([
 check("in project alpha: its own memory and global ones, never beta's", names(rec.select([a, b, g], set(), 0.0, "alpha")) == ["only-a", "everywhere"])
 check("in project beta: never alpha's", names(rec.select([a, b, g], set(), 0.0, "beta")) == ["only-b", "everywhere"])
 check("with no project: global memories only", names(rec.select([a, b, g], set(), 0.0, None)) == ["everywhere"])
+check("with EVERY: nothing is dropped by project", names(rec.select([a, b, g], set(), 0.0, rec.EVERY)) == ["only-a", "only-b", "everywhere"])
 check("a memory tagged for two projects is in scope in each", names(rec.select([mem("both", "project:alpha", "project:beta")], set(), 0.0, "beta")) == ["both"])
 check("the project tag compares without regard to case or spaces", names(rec.select([mem("loud", " Project:ALPHA ")], set(), 0.0, "alpha")) == ["loud"])
 check("a tag that only starts like a project is not one", names(rec.select([mem("topic", "projects", "projector:x")], set(), 0.0, None)) == ["topic"])
@@ -106,7 +107,7 @@ for n in ("alpha", "beta"):
     subprocess.run(["git", "init", "-q", str(base / n)], check=True)
 (base / "plain").mkdir()
 rec.recall = lambda q, p=None, s=None: [a, b, g]
-for i, (cwd, want) in enumerate([("alpha", ["only-a", "everywhere"]), ("beta", ["only-b", "everywhere"]), ("plain", ["everywhere"])]):
+for i, (cwd, want) in enumerate([("alpha", ["only-a", "everywhere"]), ("beta", ["only-b", "everywhere"]), ("plain", ["only-a", "only-b", "everywhere"])]):
     out = rec.run({"prompt": "how do we deploy the memory worker today", "session_id": f"scope{i}", "cwd": str(base / cwd)})
     got = [ln[len("- <memory>"):].split(":")[0] for ln in out.splitlines() if ln.startswith("- <memory>")]
     check(f"run in {cwd} injects {want}", got == want)

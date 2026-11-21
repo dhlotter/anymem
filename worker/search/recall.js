@@ -187,9 +187,12 @@ export async function recall(env, params, now) {
   // The reranker only scores, it does not reorder. Reordering by it lost on the benchmark, scoring relevance with it won.
   // It runs while the full text of the returned memories is read.
   const tLoaded = now();
-  const [rerank, full] = await Promise.all([
+  // The cards are read for every returned memory in the same wait, and the relevant ones are picked once the scores are in. Read after
+  // the scores, the one query added about 0.2 seconds to every prompt that had a hit.
+  const [rerank, full, cardRows] = await Promise.all([
     env.RERANK === "0" ? new Map() : rerankHits(env, query, ranked.slice(0, RERANK_TOP).map((r) => r.row)),
     loadFull(env.DB, returned.map((r) => r.row.id)),
+    env.SUBJECTS === "on" ? cardRowsFor(env.DB, returned.map((r) => r.row.id), params.actor) : null,
   ]);
   timings.rerank = now() - tLoaded;
   const results = returned.map(({ row, hit, score }, position) => {
@@ -206,7 +209,7 @@ export async function recall(env, params, now) {
         : {}),
     };
   });
-  const subjects = env.SUBJECTS === "on" ? await subjectsFor(env.DB, results, params.actor) : undefined;
+  const subjects = cardRows ? subjectsFor(cardRows, results) : undefined;
   return { query, results, ...(subjects ? { subjects } : {}), timings, ...(degraded ? { degraded } : {}) };
 }
 
@@ -220,19 +223,25 @@ const subjectOf = (row) => ({ id: row.id, slug: row.slug, name: nameOf(row), kin
 const CARD = "SELECT s.id, s.slug, s.kind, s.fields, m.description, m.body FROM subjects s JOIN memories m ON m.id = s.id WHERE m.deleted_at IS NULL";
 const sharedOnly = (actor) => (mayBeRestricted(actor) ? { sql: ` AND (s.scope <> 'private' OR ${SEES_PRIVATE_SQL})`, args: [actor.id] } : { sql: "", args: [] });
 
-/**
- * The cards of the active or stale subjects that the relevant results are about, the best result's subject first, at most MAX_SUBJECTS.
- * One query, after ranking. Showing a card is not a recall of it, so nothing is counted.
- * @returns {Promise<any[]>} empty when nothing relevant is about a subject
- */
-async function subjectsFor(db, results, actor) {
-  const via = results.filter((r) => r.relevant).map((r) => r.id);
-  if (!via.length) return [];
+/** The cards of the active or stale subjects the given memories are about, one row per about link. One query. */
+async function cardRowsFor(db, ids, actor) {
+  if (!ids.length) return [];
   const gate = sharedOnly(actor);
-  const { results: rows } = await db
+  const { results } = await db
     .prepare(`SELECT c.*, l.source_id AS via FROM (${CARD} AND s.status IN ('active', 'stale')${gate.sql}) c JOIN links l ON l.target_id = c.id AND l.link_type = 'about' WHERE l.source_id IN (SELECT value FROM json_each(?))`)
-    .bind(...gate.args, JSON.stringify(via))
+    .bind(...gate.args, JSON.stringify(ids))
     .all();
+  return results;
+}
+
+/**
+ * The cards that the relevant results are about, the best result's subject first, at most MAX_SUBJECTS. A card reached only through
+ * a result that is not relevant is not shown. Showing a card is not a recall of it, so nothing is counted.
+ * @returns {any[]} empty when nothing relevant is about a subject
+ */
+function subjectsFor(cardRows, results) {
+  const via = results.filter((r) => r.relevant).map((r) => r.id);
+  const rows = cardRows.filter((row) => via.includes(row.via));
   const found = new Map();
   for (const row of rows) found.set(row.id, { row, via: [...(found.get(row.id)?.via ?? []), row.via] });
   const rank = (entry) => Math.min(...entry.via.map((id) => via.indexOf(id)));

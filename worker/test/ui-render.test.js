@@ -485,10 +485,11 @@ test("the probation list is one table, so a sort covers every capture, and it sa
   assert.match(String(probationView({ total: 0, entries: [] }, NOW)), /No capture is on probation/);
 });
 
-test("the recall panel says how many calls found nothing, and without harness data that injection is decided on your machine", () => {
+test("the recall panel counts the calls and never claims a call found nothing, and without harness data says injection is decided on your machine", () => {
   const r = { days: [{ day: "2026-10-01", calls: 10, empty: 4 }], total: 10, empty: 4, by_harness: [], most_recalled: [], never_recalled: { count: 0, sample: [] } };
   const out = String(recallsView(r, false));
-  assert.match(out, /asked for memories 10 times in 30 days\. 4 of those calls \(40 percent\) found nothing at all\./);
+  assert.match(out, /asked for memories 10 times in 30 days\.<\/p>/);
+  assert.doesNotMatch(out, /found nothing/i, "a recall always returns its closest memories, so the audit trail cannot say this");
   assert.match(out, /What the hook did with the answer is decided on your machine\./);
   assert.doesNotMatch(out, /By tool|Quiet over/);
   assert.match(String(recallsView({ ...r, days: [], total: 0, empty: 0 }, false)), /No agent asked for memories/);

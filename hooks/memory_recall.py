@@ -10,7 +10,7 @@ start covers the always-on rules, this covers everything else.
 
 Bounded and silent on failure. The whole hook runs under one deadline (ANYMEM_HOOK_DEADLINE, default 8 seconds, under the
 9 second limit Claude Code puts on it). The recall call has its own cap (ANYMEM_RECALL_TIMEOUT, default 6 seconds), the
-profile and people lookups 3 seconds each, and every call gets the smaller of its cap and the time left, so a slow part is
+profile and people lookups 3 seconds each (they run beside the recall call, not before it), and every call gets the smaller of its cap and the time left, so a slow part is
 dropped and the prompt goes through unchanged instead of the hook being killed. On a timeout, an error or no hits it prints
 nothing. A memory already shown earlier in the same session is not shown again.
 
@@ -18,9 +18,11 @@ When the Worker's reply carries `subjects` (its SUBJECTS variable is on), each c
 as one of the memories it was reached through is shown. A reply without `subjects` prints what it always did.
 
 Scoped by project. In a session whose project is P (hm.project.current, from the hook's
-cwd) the request carries scope=project:P, which the Worker answers with that project plus the global memories. A session with
-no project gets global memories only, the hook drops the rest on each result's `project` field (the Worker has no such scope).
-ANYMEM_PROJECT=global forces no project. The Worker's `relevant` flag per hit is the inject or not decision. A reply without
+cwd) the request carries scope=project:P, which the Worker answers with that project plus the global memories. A session that
+sits outside every repo (a notes folder, the home folder) gets every memory, whatever its project: such a session is where
+work on several repos is steered from, and dropping the project memories there left a prompt about one of them with nothing.
+ANYMEM_PROJECT=global forces no project, and then only global memories are kept (the hook drops the rest on each result's
+`project` field, the Worker has no such scope). The Worker's `relevant` flag per hit is the inject or not decision. A reply without
 that flag (the old Worker, kept readable for a week of rollback) falls back to the closeness rule in hm/relevance.py.
 
 Skipped for: slash commands, prompts under 20 characters, prompts the harness wrote (a task notification, a command echo,
@@ -48,6 +50,7 @@ SEEN = config.cache_dir() / "recall-seen.json"
 TOP_K = 3
 MAX_EXCLUDED = 200      # the Worker takes at most this many exclude_ids
 PROJECT_PREFIX = "project:"
+EVERY = object()        # in place of a project: every memory is in scope (a session outside every repo)
 BODY_CHARS = 320
 OUTPUT_BUDGET = 1800
 REMINDER_RE = noise.REMINDER_RE
@@ -262,7 +265,9 @@ def is_held(e: dict) -> bool:
 
 def in_scope(e: dict, project: "str | None") -> bool:
     """Global memories are in scope everywhere, a project memory only in its own project. The v2 `project` field says which,
-    an old reply is read from its `project:` tags. With no project only global memories are in scope."""
+    an old reply is read from its `project:` tags. With no project (None) only global memories are in scope, and with EVERY all are."""
+    if project is EVERY:
+        return True
     if "project" in e:
         return not e["project"] or e["project"] == project
     raw = e.get("tags") or []
@@ -370,13 +375,22 @@ def run(payload: dict) -> str:
     audit.set_origin("hook", "recall", str(payload.get("session_id", "")))
     _budget.clear()
     _budget["end"] = time.monotonic() + _deadline()
+    side: dict = {}
+
+    def lookups():  # the profile and people lines, read beside the search: before it, a people refresh held the search back about 0.7 seconds
+        side["facts"] = profile_lines(prompt)
+        side["people"] = people_lines(prompt)
+
     try:
-        facts = profile_lines(prompt)
-        people = people_lines(prompt)
+        _settings()  # resolved once here, so the two threads never run a credential_command each
+        beside = threading.Thread(target=lookups, daemon=True)
+        beside.start()
         _info.clear()
         text = _recalled(payload)
+        beside.join(_left(PROFILE_CAP + PEOPLE_CAP))  # what is not in by the deadline is left out, the prompt never waits past it
     finally:
         _budget.clear()
+    facts, people = side.get("facts") or [], side.get("people") or []
     blocks = []
     if facts:
         blocks.append("## From your profile (the facts this prompt asks about)\n" + "\n".join("- " + l for l in facts))
@@ -401,7 +415,9 @@ def _recalled(payload: dict) -> str:
     seen = _seen(session)
     cwd = payload.get("cwd")
     project = hm_project.current(cwd if isinstance(cwd, str) and cwd else None)
-    found = eligible(recall(query, project, seen), seen, min_similarity(), project, query)
+    # outside every repo nothing is dropped by project, unless ANYMEM_PROJECT said global on purpose
+    keep = EVERY if project is None and not hm_project.forced_global() else project
+    found = eligible(recall(query, project, seen), seen, min_similarity(), keep, query)
     items = [parse_entry(e) for e in found[:TOP_K]]
     _info.update(searched=True,
                  sims=[round(float((e.get("why") or {}).get("dense_score") or e.get("similarity") or 0), 2) for e in found[:TOP_K]])

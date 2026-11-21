@@ -9,7 +9,7 @@ The Cloudflare figures are from Cloudflare's documentation as read on 2026-10-16
 | Resource | Free | Paid, 5 US dollars a month | What it means for Anymem |
 |---|---|---|---|
 | Worker CPU | 10 ms per request and per cron run | 30 s per request, up to 5 min, cron 15 min | Free fits recall and writes. The nightly job runs in small batches |
-| Worker subrequests | 50 per invocation | 10,000 | Free caps the D1, Vectorize and AI calls per request, so batches stay small |
+| Worker subrequests | 50 per invocation | 10,000 | Free caps the D1, Vectorize and AI calls per request, so batches stay small. The nightly backup alone uses about 20 of the run's 40 at 2,000 memories and grows by 2 per 500, so past that size the merge step no longer runs on Free |
 | Cron triggers | 5 per account | 250 | Anymem uses 1 |
 | D1 size | 500 MB per database | 10 GB | about 300,000 memories of the average size seen so far, on Free |
 | D1 queries | 50 per invocation, 5M rows read and 100k written per day | 1,000 per invocation, 25B read and 50M written per month | Free is plenty for one person |

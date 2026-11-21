@@ -133,7 +133,7 @@ Errors are JSON, `{error, code}`.
 **A memory exists but is never injected.** Check in this order.
 1. **The Worker called it not relevant.** The Worker marks each hit `relevant` or not, and only relevant hits are injected. `recall.py QUERY --json` prints the Worker's reply with each hit's `relevant` flag and scores. `recall.py` does not ask for the reasons (`why`), but the dashboard's Search screen does. A hit that shares only words with the prompt is not injected. See [recall](recall.md).
 2. **It is pending, or it is a capsule memory.** Neither is injected by the prompt hook. The capsule arrives at session start.
-3. **It belongs to another project.** A memory of project `x` is injected only in project `x`. A session outside any git repo sees only global memories. `ANYMEM_PROJECT` overrides the project.
+3. **It belongs to another project.** A memory of project `x` is injected only in project `x`. A session outside any git repo sees every project's memories. `ANYMEM_PROJECT` overrides the project, and `ANYMEM_PROJECT=global` keeps a session to the global memories.
 4. **It was already shown in this session.** A memory is injected once per session.
 5. **The prompt is too short.** Under 20 characters, or a slash command, or written by the harness.
 6. **It is not indexed yet.** A new memory is found by keyword at once and by meaning after about two minutes.

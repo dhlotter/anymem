@@ -70,7 +70,7 @@ check("project A memory is injected in project A", "mem-a" in injected("proj-a",
 check("project A memory is never injected in project B", "mem-a" not in injected("proj-b", MEMS))
 check("project B memory is never injected in project A", "mem-b" not in injected("proj-a", MEMS))
 check("a global memory is injected everywhere", all("mem-global" in injected(c, MEMS) for c in ("proj-a", "proj-b", "plain")))
-check("a session with no project gets only global memories", injected("plain", MEMS) == ["mem-global"])
+check("a session outside every repo gets the memories of every project", sorted(injected("plain", MEMS)) == ["mem-a", "mem-b", "mem-global"])
 os.environ["ANYMEM_PROJECT"] = "global"
 check("ANYMEM_PROJECT=global means no project, even inside project A", injected("proj-a", MEMS) == ["mem-global"])
 os.environ["ANYMEM_PROJECT"] = "proj-b"
@@ -101,7 +101,7 @@ check("a memory shown earlier in the session is sent back as exclude_ids", sorte
 rec.run({"prompt": PROMPT, "session_id": "v2-plain", "cwd": str(tmp / "plain")})
 check("a session with no project sends no scope", "scope" not in asked["q"])
 rec_plain = rec.run({"prompt": PROMPT, "session_id": "v2-plain2", "cwd": str(tmp / "plain")})
-check("a session with no project injects only global memories", [ln[len("- <memory>"):].split(":")[0] for ln in rec_plain.splitlines() if ln.startswith("- <memory>")] == ["glob-1"])
+check("a session outside every repo injects every relevant memory, whatever its project", [ln[len("- <memory>"):].split(":")[0] for ln in rec_plain.splitlines() if ln.startswith("- <memory>")] == ["own-1", "glob-1", "other-1"])
 
 # capsule: cache age line and the 9,500 cap
 SECTIONS = [{"slot": "identity", "content": "Recall before answering."}, {"slot": "preferences", "content": "Draft in chat first."}]

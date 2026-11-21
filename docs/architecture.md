@@ -100,7 +100,7 @@ The capture hook is wired to `PreCompact`, `SessionEnd` and `Stop`. It decides w
 A memory belongs to a project or to nobody, which is global. The project of a session is the folder name of its git root, lowercased into a slug of at most 40 characters. Inside a git worktree it is the name of the main repository, so a worktree and the main checkout share a project. A session in the home folder or the filesystem root has no project. `ANYMEM_PROJECT` overrides it with a slug, or with `global`, `none` or an empty value.
 
 1. Capture and `remember.py` tag new memories with the project.
-2. Recall in a project sees that project plus global memories. A session with no project sees only global memories. The Worker applies `scope=project:SLUG`, and the hook checks the `project` field of each hit again.
+2. Recall in a project sees that project plus global memories. A session outside every git repo sees every project's memories, and `ANYMEM_PROJECT=global` keeps it to the global ones. The Worker applies `scope=project:SLUG`, and the hook checks the `project` field of each hit again.
 3. Scoping is a relevance rule, not a security boundary. The same token can read every project with `recall.py --all`.
 
 ## Tokens

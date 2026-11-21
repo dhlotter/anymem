@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.3.1] 2026-11-21
+
+Fixes from a review of the live store, the logs and the code. The Worker and the hooks both change.
+
+1. **A capture never replaces a memory.** The contradiction check closed an older memory when two model answers agreed. Of the 12 memories that automatic captures replaced in 30 days, 11 were not contradictions. Writes made on purpose were right 8 times in 10, so the check now runs for those only, and a capture makes no model call for it.
+2. **Undo of a restore.** Undoing a restore put the memory back in the trash with its first trash date. Past day 14 it could not be restored and the next purge deleted it for good. The 14 days now start at the undo.
+3. **Restored memories stay.** A capture a person restored or undid is never retired again, and the merge step keeps its place when a sweep ends, so an undone merge is not made again and a capture is examined once, not every night.
+4. **Sessions outside a repo.** The recall hook dropped every project memory in a session that sits outside every git repo, such as a notes folder. It now keeps them. `ANYMEM_PROJECT=global` still means global memories only.
+5. **Faster recall.** The Worker reads subject cards beside the reranker, and the hook reads the profile and the people list beside the search, not before it.
+6. **Capture failures show.** Doctor reads the capture log and warns when most recent extraction runs failed. The log now holds the error `claude` printed on standard output, a failing run waits for the Stop interval before it tries again, and a save waits 90 seconds for the Worker, not 30.
+7. **Doctor checks the harnesses used here.** A harness whose hook has run on this machine and whose own check now fails is a warning. The capsule line no longer says "5 of 4".
+8. **Subject proposals.** A longer group name that holds an existing subject as a whole word is not proposed (`app-android-fieldnotes` beside `fieldnotes`).
+9. **Dashboard.** Every table sorts and filters from its headers. Home no longer shows "found nothing" for recall calls, which was always zero because a call always returns its closest memories. The quiet rate is the figure to read.
+
 ## [2.3.0] 2026-11-04
 
 The session's own model saves what it missed, and the Codex check says when an approval has gone stale. The Worker is unchanged. The plugin version moves so Claude Code and Codex replace their copies of the hooks, and Codex needs the hooks approved again.

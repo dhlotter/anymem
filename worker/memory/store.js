@@ -355,7 +355,11 @@ export function createStore(db, now = Date.now) {
         if (cur.row.deleted_at !== null && snap.deleted_at === null && at - cur.row.deleted_at > TRASH_WINDOW_MS) {
           throw new HttpError(410, "restore_window_passed", "That memory has been in the trash for more than 14 days.");
         }
-        return { set: Object.fromEntries(SETTABLE.map((c) => [c, snap[c]])), tags: snap.tags };
+        const set = Object.fromEntries(SETTABLE.map((c) => [c, snap[c]]));
+        // An undo that puts a live memory back in the trash starts the 14 days now. With the old time, undoing a restore after
+        // day 14 left a memory that could not be restored and that the next purge deleted for good.
+        if (cur.row.deleted_at === null && set.deleted_at !== null) set.deleted_at = at;
+        return { set, tags: snap.tags };
       });
     },
 

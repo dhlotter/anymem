@@ -16,10 +16,9 @@ import { subjectHref } from "../lib/subjects.js";
 export const title = "Home";
 
 const ORIGIN_SERIES = ["explicit", "capture", "import", "profile", "person", "system"].map((key, i) => ({ key, label: key[0].toUpperCase() + key.slice(1), cls: `s${i + 1}` }));
-const RECALL_SERIES = [
-  { key: "found", label: "Found memories", cls: "s1" },
-  { key: "empty", label: "Found nothing", cls: "sn" },
-];
+// One series. A recall call always returns its closest memories, so "found nothing" from the audit trail was always zero.
+// Whether anything was good enough to use is the quiet rate, which the hooks report.
+const RECALL_SERIES = [{ key: "calls", label: "Recall calls", cls: "s1" }];
 const RANGES = [["30", "30 days"], ["90", "90 days"], ["365", "1 year"]];
 /** The phrase with its first letter in lower case, so a label and a phrase read as one sentence. A word that starts with a capital and goes on in capitals keeps it. */
 const lowerFirst = (text) => (/^[A-Z][a-z]/.test(text) ? `${text[0].toLowerCase()}${text.slice(1)}` : text);
@@ -119,29 +118,28 @@ export function toolTable(h) {
   const rows = toolRows(h);
   if (!rows.length) return "";
   return html`<div class="scroll" tabindex="0" role="region" aria-label="Recall activity by tool"><table class="data data--tools"><caption class="sr">Recall activity by tool, last 30 days</caption>
-    <thead><tr><th scope="col">Tool</th><th scope="col" class="num">Recall calls</th><th scope="col" class="num">Found nothing</th><th scope="col" class="num">Prompts reported</th><th scope="col" class="num">Left quiet</th></tr></thead>
-    <tbody>${rows.map((r) => html`<tr><th scope="row">${r.label}</th><td class="num">${formatNumber(r.calls)}</td><td class="num">${r.calls ? `${formatNumber(r.empty)}, ${percent(r.empty, r.calls)}%` : "none"}</td><td class="num">${r.prompts === null ? "not reported" : formatNumber(r.prompts)}</td><td class="num">${r.quiet_percent === null ? "none" : `${r.quiet_percent}%`}</td></tr>`)}</tbody></table></div>
+    <thead><tr><th scope="col">Tool</th><th scope="col" class="num">Recall calls</th><th scope="col" class="num">Prompts reported</th><th scope="col" class="num">Left quiet</th></tr></thead>
+    <tbody>${rows.map((r) => html`<tr><th scope="row">${r.label}</th><td class="num">${formatNumber(r.calls)}</td><td class="num">${r.prompts === null ? "not reported" : formatNumber(r.prompts)}</td><td class="num">${r.quiet_percent === null ? "none" : `${r.quiet_percent}%`}</td></tr>`)}</tbody></table></div>
     <p class="muted small">Calls come from the audit trail and include recall scripts as well as hooks. Prompts reported come from the hooks only, and a tool shows nothing there until its client is updated.</p>`;
 }
 
-/** Recall calls per day, split into those that found something and those that found nothing. */
+/** Recall calls per day. How often a call found nothing worth using is the quiet rate, from the hooks. */
 export function recallsView(r, asTable, h = null) {
-  const quiet = percent(r.empty, r.total);
   const sentence = r.total
-    ? `Your agents asked for memories ${formatNumber(r.total)} times in 30 days. ${formatNumber(r.empty)} of those calls (${quiet} percent) found nothing at all.`
+    ? `Your agents asked for memories ${formatNumber(r.total)} times in 30 days.`
     : "No agent asked for memories in the last 30 days, or the audit trail holds no recall calls.";
   const rows = [...r.days].reverse();
   return html`<div class="panel__head"><h2 class="h2" id="recall-h">Recall activity</h2><div class="panel__tools"><button type="button" class="btn btn--quiet" data-action="table" data-target="recalls" aria-pressed="${asTable ? "true" : "false"}">Show as table</button></div></div>
     <p class="muted panel__sum">${sentence}</p>
     ${h ? quietView(h.outcomes) : ""}
     <div class="chart"><div class="chart__plot" data-plot="recalls" tabindex="0" role="group" aria-label="Recall calls per day. Use the left and right arrow keys to read each bar." ${asTable ? "hidden" : ""}></div>
-    <div data-table="recalls" ${asTable ? "" : "hidden"}>${chartTable({ caption: "Recall calls per day", first: "Day", columns: ["Found memories", "Found nothing", "Total"], rows: rows.map((d) => ({ label: shortDay(d.day), cells: [d.calls - d.empty, d.empty, d.calls] })) })}</div></div>
+    <div data-table="recalls" ${asTable ? "" : "hidden"}>${chartTable({ caption: "Recall calls per day", first: "Day", columns: ["Recall calls"], rows: rows.map((d) => ({ label: shortDay(d.day), cells: [d.calls] })) })}</div></div>
     ${legend(RECALL_SERIES.map((s) => ({ cls: s.cls, label: s.label })))}
-    ${h ? (toolRows(h).length ? html`<h3 class="h3">By tool</h3>${toolTable(h)}` : "") : html`<p class="muted small">The audit trail shows who asked and how many calls found nothing. What the hook did with the answer is decided on your machine.</p>`}`;
+    ${h ? (toolRows(h).length ? html`<h3 class="h3">By tool</h3>${toolTable(h)}` : "") : html`<p class="muted small">The audit trail shows who asked. What the hook did with the answer is decided on your machine.</p>`}`;
 }
 
 export const recallsChart = (r, width) =>
-  stackedBars({ buckets: r.days.map((d) => ({ label: shortDay(d.day), short: shortDay(d.day), values: { found: d.calls - d.empty, empty: d.empty } })), series: RECALL_SERIES, width, height: 180, summary: `Recall calls per day for 30 days, ${formatNumber(r.total)} in total and ${formatNumber(r.empty)} that found nothing. The table has every number.`, axisLabel: (b) => b.short });
+  stackedBars({ buckets: r.days.map((d) => ({ label: shortDay(d.day), short: shortDay(d.day), values: { calls: d.calls } })), series: RECALL_SERIES, width, height: 180, summary: `Recall calls per day for 30 days, ${formatNumber(r.total)} in total. The table has every number.`, axisLabel: (b) => b.short });
 
 /** The most recalled memories and the ones nobody has recalled. */
 export function usageView(r) {

@@ -156,8 +156,8 @@ test("recall activity by tool joins the audit calls with what the hooks reported
   const rows = toolRows(harnesses());
   assert.deepEqual(rows.map((r) => [r.label, r.calls, r.empty, r.prompts, r.quiet_percent]), [["Claude Code", 100, 10, 30, 67], ["Codex", 18, 2, null, null], ["Unknown", 2, 0, 10, 100]], "a blank harness joins the hooks that sent no name");
   const out = String(toolTable(harnesses()));
-  assert.match(out, /<th scope="row">Claude Code<\/th><td class="num">100<\/td><td class="num">10, 10%<\/td><td class="num">30<\/td><td class="num">67%<\/td>/);
-  assert.match(out, /<th scope="row">Codex<\/th><td class="num">18<\/td><td class="num">2, 11%<\/td><td class="num">not reported<\/td><td class="num">none<\/td>/);
+  assert.match(out, /<th scope="row">Claude Code<\/th><td class="num">100<\/td><td class="num">30<\/td><td class="num">67%<\/td>/);
+  assert.match(out, /<th scope="row">Codex<\/th><td class="num">18<\/td><td class="num">not reported<\/td><td class="num">none<\/td>/);
   assert.match(out, /Calls come from the audit trail and include recall scripts as well as hooks\./);
   assert.match(out, /<div class="scroll" tabindex="0" role="region" aria-label="Recall activity by tool">/);
   assert.equal(String(toolTable(NONE)), "");

@@ -32,7 +32,7 @@ A new memory is found by keyword at once and by meaning about two minutes later,
 
 ## Scope
 
-`scope=project:SLUG` returns that project plus the global memories. `scope=all`, or no scope, returns everything. The hook sends the project of the current git repo and drops results from other projects, so a session with no project gets only global memories. `recall.py` sends the same project unless you pass `--all`, but with no project it sends no scope and searches every project. Scope is a relevance rule, not a security boundary.
+`scope=project:SLUG` returns that project plus the global memories. `scope=all`, or no scope, returns everything. The hook sends the project of the current git repo and drops results from other projects. A session outside every git repo sends no scope and keeps every project's memories, the same as `recall.py`, which sends the project unless you pass `--all`. With `ANYMEM_PROJECT=global` the hook keeps only the global memories. Scope is a relevance rule, not a security boundary.
 
 ## Counting only what is relevant
 

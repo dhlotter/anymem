@@ -9,7 +9,10 @@
 // only accepts a near identical text (word overlap of 0.85 or more).
 //
 // The step walks the candidates oldest first and keeps its place in meta (merge_cursor), so a backlog continues the next
-// night. When it runs out of candidates the cursor is cleared and the next run starts again from the window start.
+// night. The place is kept when a sweep ends too. A capture is only ever closed into an OLDER one, so one that was
+// examined and had no older twin cannot gain one later, and looking again cost about 5 calls a capture every night.
+// It also means a merge a person undid is not made again the next night.
+// ponytail: a capture edited after it was examined is not looked at again, clear merge_cursor in meta to sweep the window once more.
 import { createStore } from "../memory/store.js";
 import { CLEAR_COST, clearCiting } from "../subjects/clear.js";
 import { findNeighbours } from "../write/neighbours.js";
@@ -128,7 +131,6 @@ export async function mergeDuplicates(env, { now, budget }) {
   // A memory that was folded into another may have fed a brief, and that brief goes with it. The briefs step checks this too, a night later.
   if (merged.length && budget.has(CLEAR_COST + 1)) await clearCiting(env, { ids: merged, now, why: "member.gone", room: () => budget.has(CLEAR_COST + 4) }).catch(() => console.error("brief clear failed"));
   out.completed = out.examined === results.length && results.length < FETCH;
-  if (out.completed) await env.DB.prepare("DELETE FROM meta WHERE key = ?").bind(CURSOR_KEY).run();
-  else if (last) await env.DB.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").bind(CURSOR_KEY, JSON.stringify([last.created_at, last.id])).run();
+  if (last) await env.DB.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").bind(CURSOR_KEY, JSON.stringify([last.created_at, last.id])).run();
   return out;
 }

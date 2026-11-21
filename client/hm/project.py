@@ -49,6 +49,12 @@ def repo_name(root: Path) -> str:
     return root.name
 
 
+def forced_global() -> bool:
+    """True when ANYMEM_PROJECT says no project on purpose. A session that merely sits outside every repo is not that."""
+    forced = os.environ.get("ANYMEM_PROJECT")
+    return forced is not None and forced.strip().lower() in ("", "global", "none")
+
+
 def current(cwd: "str | None" = None) -> "str | None":
     forced = os.environ.get("ANYMEM_PROJECT")
     if forced is not None:

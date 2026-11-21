@@ -265,9 +265,9 @@ check("health: an old Worker's bare reply is reachable and ok", status(checks, "
 
 # 8. the old capsule shape is still read, and an empty flat capsule is a warning
 checks, rc, out = scenario("old capsule", FakeWorker(capsule=capsule_old(["identity", "preferences"])))
-check("capsule: the old Worker's JSON string shape is read", status(checks, "capsule").status == "ok" and "2 of 4" in status(checks, "capsule").detail)
+check("capsule: the old Worker's JSON string shape is read", status(checks, "capsule").status == "ok" and "2 sections" in status(checks, "capsule").detail)
 checks, rc, out = scenario("capsule v2", FakeWorker(capsule=capsule(["identity", "preferences", "principles"])))
-check("capsule: the flat v2 shape is read", status(checks, "capsule").status == "ok" and "3 of 4" in status(checks, "capsule").detail)
+check("capsule: the flat v2 shape is read", status(checks, "capsule").status == "ok" and "3 sections" in status(checks, "capsule").detail)
 checks, rc, out = scenario("capsule odd", FakeWorker(capsule={"ok": True}))
 check("capsule: a reply with no sections at all is a failure", status(checks, "capsule").status == "fail")
 
@@ -610,6 +610,19 @@ _parser = argparse.ArgumentParser()
 doctor.register(_parser)
 _help = next(x.help for x in _parser._actions if "--probe" in x.option_strings)
 check("probe help states the real wait and that no memory is written", doctor.PROBE_WINDOW == 180.0 and "3 minutes" in _help and "not a memory" in _help)
+
+# the capture log: extraction that fails run after run is a warning, a short or healthy log is not
+with tempfile.TemporaryDirectory() as _d:
+    _log = Path(_d) / "capture.log"
+    _row = lambda **kw: json.dumps({"session": "s", "event": "Stop", **kw})
+    check("capture: no log says nothing", doctor._capture_runs_check(_log) is None)
+    _log.write_text("\n".join([_row(proposed=0, memories=[])] * 3 + [_row(result="skipped: too little user text")] * 30) + "\n")
+    check("capture: too few extraction runs says nothing, skipped runs do not count", doctor._capture_runs_check(_log) is None)
+    _log.write_text("\n".join([_row(proposed=1, memories=[])] * 8 + [_row(result="error: claude exited 1: no credit")] * 2) + "\n")
+    check("capture: a few failures among good runs is ok", doctor._capture_runs_check(_log).status == "ok")
+    _log.write_text("\n".join([_row(proposed=1, memories=[])] * 4 + [_row(result="error: claude exited 1: no credit")] * 9 + ["not json"]) + "\n")
+    _c = doctor._capture_runs_check(_log)
+    check("capture: most of the recent runs failing is a warning that carries the newest error", _c.status == "warn" and "9 of the last 13" in _c.detail and "no credit" in _c.detail)
 
 if failures:
     print("%d doctor check(s) failed: %s" % (len(failures), ", ".join(failures)))

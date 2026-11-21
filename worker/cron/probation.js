@@ -6,7 +6,7 @@
 // 3. A capture of type project with no recall in 90 days (last_recalled_at, or created_at when there is none) goes to the trash.
 // A row with a recall count above 0 and no last_recalled_at counts as recalled on the day it was created, so it is never
 // retired as never recalled and the idle rule measures from created_at.
-// The trash keeps a memory for 14 days, so every retirement can be undone.
+// The trash keeps a memory for 14 days, so every retirement can be undone, and one that was undone is never retired again.
 import { createStore } from "../memory/store.js";
 import { CLEAR_COST, clearCiting } from "../subjects/clear.js";
 
@@ -17,7 +17,9 @@ const END_BATCH = 200;
 const COST_PER_RETIRE = 3;
 const EXAMPLES = 5;
 
-const ELIGIBLE = "origin = 'capture' AND pinned = 0 AND status <> 'canonical' AND deleted_at IS NULL AND valid_until IS NULL";
+// A memory a person brought back (a restore, or an undo of any change) is theirs to keep. Without the last clause a restored
+// retirement still matched the rule, was first in line the next night, and went back to the trash.
+const ELIGIBLE = "origin = 'capture' AND pinned = 0 AND status <> 'canonical' AND deleted_at IS NULL AND valid_until IS NULL AND NOT EXISTS (SELECT 1 FROM memory_versions v WHERE v.memory_id = memories.id AND v.reason IN ('restore', 'undo'))";
 
 /** @returns {Promise<{probation_ended: number, retired_never_recalled: number, retired_idle_project: number, more: boolean, examples: Record<string, string[]>}>} */
 export async function runProbation(env, { now, budget }) {

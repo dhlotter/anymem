@@ -6,6 +6,7 @@ import { DAY, indexAll, modelKind, row, rows, runNightly, seed } from "./helpers
 import { BASE_30, SWAP_30, OLD_FACT, NEW_FACT, distinct } from "./helpers/write.js";
 import { RETENTION_MS, recordAudit } from "../audit.js";
 import { overlap } from "../cron/merge.js";
+import { createStore } from "../memory/store.js";
 import { createBudget, countedEnv, nightlyLimits } from "../cron/budget.js";
 import { runMaintenance, STEPS } from "../cron/maintenance.js";
 import { dayOf } from "../counters.js";
@@ -390,6 +391,7 @@ test("a pair needs 0.90 similarity and 0.45 word overlap, so a close vector with
   mixed.app.env.VECTORIZE.query = async () => ({ matches: [{ id: `${mixed.older}:chunk:0`, score: 0.89 }] });
   assert.equal((await only(mixed.app, "merge")).merged, 0, "high overlap, similarity just under 0.90");
   mixed.app.env.VECTORIZE.query = async () => ({ matches: [{ id: `${mixed.older}:chunk:0`, score: 0.9 }] });
+  await mixed.app.env.DB.prepare("DELETE FROM meta WHERE key = 'merge_cursor'").run(); // a finished sweep is not walked again, so this one starts over by hand
   assert.equal((await only(mixed.app, "merge")).merged, 1, "0.90 is enough");
 });
 
@@ -459,7 +461,7 @@ test("a search failure leaves the pair for the name fallback and never fails the
   assert.equal((await row(app, newer)).superseded_by, older);
 });
 
-test("a merge backlog continues from where the last run stopped, then starts over", async () => {
+test("a merge backlog continues from where the last run stopped, and a finished sweep is not walked again", async () => {
   const app = await createApp();
   for (let i = 0; i < 6; i++) await seed(app, { name: `solo-${i}`, text: `zq${i}a zq${i}b zq${i}c zq${i}d zq${i}e`, ageDays: 6 - i });
   await indexAll(app);
@@ -474,8 +476,23 @@ test("a merge backlog continues from where the last run stopped, then starts ove
   assert.equal(run.completed, true);
   assert.ok(examined.length > 1, "the backlog did not fit in one night");
   assert.equal(examined.reduce((a, b) => a + b, 0), 6, "every capture was examined once across the nights");
-  assert.equal(await app.env.DB.prepare("SELECT value FROM meta WHERE key = 'merge_cursor'").first(), null, "the sweep is done, the cursor is cleared");
-  assert.ok((await only(app, "merge", { subrequests: 24 })).examined > 0, "the next sweep starts again");
+  assert.ok(await app.env.DB.prepare("SELECT value FROM meta WHERE key = 'merge_cursor'").first(), "the place is kept after the sweep ends");
+  assert.equal((await only(app, "merge", { subrequests: 24 })).examined, 0, "captures that were examined are not examined again");
+  const late = await seed(app, { name: "solo-late", text: "zq9a zq9b zq9c zq9d zq9e", ageDays: 0.5 });
+  await indexAll(app);
+  assert.equal((await only(app, "merge", { subrequests: 24 })).examined, 1, "a capture that arrives later is examined");
+  assert.equal((await row(app, late)).superseded_by, null);
+});
+
+test("a retirement a person restored is not retired again the next night", async () => {
+  const { app, ids, out } = await probation({ stale: { ageDays: 61, recalls: 0 }, other: { ageDays: 61, recalls: 0 } });
+  assert.equal(out.retired_never_recalled, 2);
+  const store = createStore(app.env.DB, () => app.clock.t);
+  await store.restore(ids.stale);
+  app.clock.t += DAY;
+  const next = await only(app, "probation");
+  assert.equal(next.retired_never_recalled, 0);
+  assert.equal((await row(app, ids.stale)).deleted_at, null);
 });
 
 test("a duplicate that arrives after the cursor passed is found by the same sweep", async () => {

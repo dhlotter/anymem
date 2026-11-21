@@ -7,7 +7,7 @@
 //  5. same name   a capture, profile or person write with the name of a live memory of the same origin and project updates it in place
 //  6. neighbours  embed and find the closest live memories, from Vectorize plus the memories of the last ten minutes
 //  7. near        0.95 or above refuses, 0.85 to 0.95 stores with a warning
-//  8. contradict  a clash with a neighbour is settled by two agreeing model answers, else both stay live
+//  8. contradict  a clash with a neighbour is settled by two agreeing model answers, else both stay live. Never for a capture
 //  9. store       one D1 batch
 // 10. after       index and classify the kind in the background, then link the memory to its subjects (SUBJECTS_AUTO)
 //
@@ -172,7 +172,9 @@ async function run({ env, ctx, now, actorId, actorKind, memoryIds }, w, counters
   const cards = neighbours.length ? new Set((await env.DB.prepare("SELECT id FROM subjects WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(neighbours.map((n) => n.id))).all()).results.map((r) => r.id)) : new Set();
   if (hidden.size || cards.size) neighbours = neighbours.filter((n) => !hidden.has(n.id) && !cards.has(n.id));
   const top = neighbours[0];
-  const decision = await judgeConflict(env, parsed.content, neighbours, counters);
+  // An automatic capture never closes a memory. Of the 12 it replaced in 30 days on a real store, 11 were not contradictions,
+  // while a write someone made on purpose was right 8 times in 10. So the check runs for those only.
+  const decision = isCapture ? { action: "none" } : await judgeConflict(env, parsed.content, neighbours, counters);
 
   // 9
   const entry = await store.create(

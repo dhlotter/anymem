@@ -220,6 +220,18 @@ test("undo goes back one step and a second undo flips forward again", async () =
   assert.equal((await store.history(m.id)).length, 4);
 });
 
+test("undoing a restore after the trash window puts the memory in the trash from now, so it can still come back", async () => {
+  const { add, store, clock } = await newStore();
+  const m = await add("kept after all");
+  await store.softDelete(m.id);
+  clock.t = START + DAY;
+  await store.restore(m.id);
+  clock.t = START + 20 * DAY;
+  const undone = await store.undo(m.id);
+  assert.equal(undone.deleted_at, START + 20 * DAY, "the 14 days start at the undo, not at the first forget");
+  assert.equal((await store.restore(m.id)).deleted_at, null);
+});
+
 test("undo keeps counters and provenance, and tells the truth when there is nothing to undo", async () => {
   const { add, store, db } = await newStore();
   const m = await add("a", [], { harness: "codex" });

@@ -616,3 +616,16 @@ test("a group named corolla is not proposed when toyota-corolla exists, and a pa
   assert.deepEqual(names(propose.calls), ["toyotas"], "toyotas is not a whole word of toyota-corolla");
   assert.equal(summary.dropped.exists, 2);
 });
+
+test("a longer group name that holds an existing subject as a whole word is not proposed either", async () => {
+  const app = await clusterApp();
+  await group(app, { n: 5, topic: "mirror", project: "app-android-fieldnotes" });
+  await group(app, { n: 5, topic: "estate", tag: "estate" });
+  await indexAll(app);
+  await addSubject(app, { slug: "fieldnotes", kind: "project" });
+  await addSubject(app, { slug: "es", kind: "topic" });
+  const propose = stubPropose();
+  const { summary } = await runStep(app, clusterStep, { propose });
+  assert.deepEqual(names(propose.calls), ["estate"], "a short slug that is no word of the name blocks nothing");
+  assert.equal(summary.dropped.exists, 1);
+});

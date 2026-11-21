@@ -160,11 +160,15 @@ function takenNames(results) {
   return taken;
 }
 
-/** True when a subject already carries the group's name, whole or as a whole dash separated word of its slug (toyota-corolla holds corolla). */
+/**
+ * True when a subject already carries the group's name, whole or as a whole dash separated word of its slug (toyota-corolla holds
+ * corolla), or the other way round (the project folder app-android-fieldnotes holds the subject fieldnotes). The reverse only
+ * counts for a taken name of 4 characters or more, so a two letter slug cannot block every group that happens to hold it.
+ */
 function isTaken(taken, slug) {
   if (taken.has(slug)) return true;
   const wrapped = `-${slug}-`;
-  for (const t of taken) if (`-${t}-`.includes(wrapped)) return true;
+  for (const t of taken) if (`-${t}-`.includes(wrapped) || (t.length >= 4 && wrapped.includes(`-${t}-`))) return true;
   return false;
 }
 

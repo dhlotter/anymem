@@ -16,7 +16,7 @@ from dataclasses import asdict, dataclass
 from typing import Callable, List, Optional
 from urllib.parse import urlencode
 
-from hm import adapter_roots, api, config, offline, shapes
+from hm import adapter_roots, api, config, offline, outcomes, shapes
 
 COMMAND = "doctor"
 HELP = "check config, the Worker, auth, the capsule, unsaved memories, the nightly job, backups and vector search (--probe)"
@@ -192,7 +192,8 @@ def _capsule_check(s: config.Settings) -> Check:
         return Check("capsule", "fail", "the core capsule came back in an unexpected format. Fix: update the Worker to the version this client was built for.")
     if not filled:
         return Check("capsule", "warn", "the core capsule is empty, 0 of %d sections have content. Fix: save a canonical memory tagged capsule:core and capsule-slot:<identity, preferences, constraints or principles>." % CORE_SLOTS)
-    return Check("capsule", "ok", "core capsule has %d of %d sections with content" % (len(filled), CORE_SLOTS))
+    # a slot may hold more than one memory and any other slot name is allowed, so the count can pass the four standard slots
+    return Check("capsule", "ok", "core capsule has %d section%s with content" % (len(filled), "" if len(filled) == 1 else "s"))
 
 
 def _unsaved_check() -> Check:
@@ -203,6 +204,58 @@ def _unsaved_check() -> Check:
     newest = recs[-1]
     return Check("unsaved", "warn", "%d unsaved memor%s, newest reason: %s. Fix: check the network and the Worker, then run the resave script. The list is in %s."
                  % (n, "y" if n == 1 else "ies", newest.get("reason", "unknown"), offline.path()))
+
+
+CAPTURE_RECENT = 20   # extraction runs looked at
+CAPTURE_MIN = 5       # fewer runs than this say nothing either way
+
+
+def _capture_runs_check(log=None) -> Optional[Check]:
+    """Whether automatic capture still extracts. The capture hook never raises, so a model call that fails every time shows only in its
+    log: on one machine it failed 774 times in a row over six days and nothing said so. None when the log is too short to tell."""
+    path = log or (config.cache_dir() / "capture.log")
+    runs = []
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines()[-400:]:
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            result = str(rec.get("result") or "") if isinstance(rec, dict) else ""
+            if isinstance(rec, dict) and ("proposed" in rec or result.startswith("error")):
+                runs.append(result if result.startswith("error") else "")
+    except OSError:
+        return None
+    recent = runs[-CAPTURE_RECENT:]
+    failed = [r for r in recent if r]
+    if len(recent) < CAPTURE_MIN:
+        return None
+    if len(failed) * 2 <= len(recent):
+        return Check("capture", "ok", "automatic capture ran, %d of the last %d extraction runs failed" % (len(failed), len(recent)))
+    return Check("capture", "warn", "automatic capture is failing, %d of the last %d extraction runs ended in an error, the newest: %s. Nothing is being captured. "
+                 "Fix: run the capture hook by hand with --dry-run on a transcript to see the error, or set ANYMEM_EXTRACTION=worker to extract on the Worker. The log is %s."
+                 % (len(failed), len(recent), failed[-1][:160], path))
+
+
+def _harness_check() -> Optional[Check]:
+    """A harness that was used on this machine (its recall hook left its record in the cache folder) and whose own check now fails.
+    A harness that was never set up here is not looked at, so this never nags about one you do not use. None when all is well."""
+    from hm.commands import install
+    broken = []
+    for name, (module, _error) in sorted(install.load_adapters().items()):
+        if module is None or not outcomes._path(name).exists():
+            continue
+        try:
+            result = module.check()
+        except (Exception, SystemExit):
+            continue
+        problems = [str(p) for p in (result.get("problems") or [])] if isinstance(result, dict) else []
+        if isinstance(result, dict) and not result.get("ok") and problems:
+            broken.append("%s (%s)" % (name, problems[0][:200]))
+    if not broken:
+        return None
+    return Check("harnesses", "warn", "%d harness%s used here no longer work%s: %s. Fix: run the install script with its name, or the uninstall script if you no longer use it."
+                 % (len(broken), "" if len(broken) == 1 else "es", "s" if len(broken) == 1 else "", "; ".join(broken)))
 
 
 def _cache_check() -> Check:
@@ -391,6 +444,9 @@ def diagnose(probe: bool = False, interval: float = PROBE_INTERVAL, window: floa
     else:
         checks.append(Check("capsule", "skip", "skipped, fix the failing check above first"))
     checks.append(_unsaved_check())
+    for extra in (_capture_runs_check(), _harness_check()):
+        if extra:
+            checks.append(extra)
     checks.append(_cache_check())
     checks.append(_copies_check())
     codex = _codex_trust_check()

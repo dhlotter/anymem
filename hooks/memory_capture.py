@@ -349,7 +349,8 @@ def extract_local(transcript: str, known_text: "str | None" = None) -> list:
     model = os.environ.get("ANYMEM_CAPTURE_MODEL", "haiku")
     r = hm_judge.run(shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude"), PROMPT % (MAX_MEMORIES, known() if known_text is None else known_text, transcript), model, 240)
     if r.returncode != 0:
-        raise RuntimeError(f"claude exited {r.returncode}: {r.stderr[:200]}")
+        # claude prints most of its errors on standard output, so with stderr alone the log said "claude exited 1: " and no more
+        raise RuntimeError(f"claude exited {r.returncode}: {redact.redact((r.stderr or r.stdout or '').strip()[:200])[0]}")
     return parse_proposals(r.stdout)
 
 
@@ -615,7 +616,9 @@ def render(p: dict) -> str:
     return f'---\nname: {p["name"]}\ndescription: "{desc}"\nmetadata:\n  type: {p["type"]}\n---\n\n{p["body"]}\n'
 
 
-def _api(method: str, path: str, body: dict | None = None, timeout: float = 30):
+# A capture can take the Worker over 30 seconds when its model is slow. At 30 the client gave up on saves the Worker then finished,
+# and listed them as unsaved while they were in the store.
+def _api(method: str, path: str, body: dict | None = None, timeout: float = 90):
     return hm_api.request(method, path, body, timeout)
 
 
@@ -661,6 +664,7 @@ def store(p: dict, project: "str | None" = None, origin: "list | None" = None, h
         body["session"] = session
     if project is not None:
         body["project"] = project
+    kept = {"name": p["name"], "content": body["content"], "tags": body["tags"], **({"project": project} if project else {}), **({"subject": body["subject"]} if "subject" in body else {})}
     try:
         return outcome(_api("POST", "/capture", body))
     except hm_api.NotConfigured as e:
@@ -668,10 +672,10 @@ def store(p: dict, project: "str | None" = None, origin: "list | None" = None, h
     except hm_api.ApiError as e:
         if e.status == 422:
             return f"not stored: refused, {e.body.get('reason') or e.message}"
-        offline.record_failure("capture", str(e), {"name": p["name"], "content": body["content"], "tags": body["tags"], **({"project": project} if project else {}), **({"subject": body["subject"]} if "subject" in body else {})})
+        offline.record_failure("capture", str(e), kept)
         return f"error: {e}"
     except hm_api.NetworkError as e:
-        offline.record_failure("capture", str(e), {"name": p["name"], "content": body["content"], "tags": body["tags"], **({"project": project} if project else {}), **({"subject": body["subject"]} if "subject" in body else {})})
+        offline.record_failure("capture", str(e), kept)
         return f"error: {e}"
 
 
@@ -749,7 +753,9 @@ def worker(tpath: str, sid: str, event: str, dry: bool = False, cwd: str = "", f
     except Exception as e:  # the offset stays, the next capture retries the same span
         rec["result"] = f"error: {e}"[:300]
         if not dry:
-            _set_entry(sid, {**st, "done": time.time()})
+            # ts moves too, so the Stop throttle holds. With the old ts a failing model call was started again on every turn,
+            # 121 times for one session.
+            _set_entry(sid, {**st, "ts": time.time(), "done": time.time()})
     if not dry:
         _log(rec)
         maybe_check()
