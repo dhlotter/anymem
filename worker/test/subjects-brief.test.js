@@ -446,3 +446,12 @@ test("a number the line shares with its memory counts toward the two shared word
   assert.equal(checkBrief([line("It is running Tizen 6.5.3.", ["a"])], m).check, "unbacked_claim", "a name the memory does not have");
   assert.equal(checkBrief([line("The fridge hums at 6.5.3.", ["a"])], m).check, "unbacked_claim", "numbers count as one word at most, so they cannot carry a line alone");
 });
+
+test("digits glued to a letter on their left are part of a name, not a number with a unit", () => {
+  assert.deepEqual(claimsIn("GA4 traffic fell from 10 to 26 a day").numbers.map((n) => n.value), ["10", "26"]);
+  assert.deepEqual(claimsIn("the S3 bucket and Consent Mode v2").numbers, []);
+  assert.deepEqual(claimsIn("about 12kg of seed").numbers, [{ value: "12", unit: claimsIn("about 12 kg of seed").numbers[0].unit }], "a unit glued on the right still counts");
+  const m = [member("a", "Resubly's GA4 records only visitors who click Accept. Sessions fell from 10 to 26 a day to 0 to 5 a day.")];
+  assert.deepEqual(checkBrief([line("Resubly's GA4 traffic fell from 10 to 26 a day to 0 to 5 a day.", ["a"])], m), { ok: true });
+  assert.equal(checkBrief([line("Resubly's GA4 traffic fell from 10 to 40 a day.", ["a"])], m).check, "uncited_number", "a real number the memory lacks is still refused");
+});

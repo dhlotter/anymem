@@ -159,6 +159,9 @@ export function claimsIn(text) {
     const t = tokens[i];
     const low = t.text.toLowerCase();
     let value = null;
+    // Digits glued to a letter on their left are part of a name (GA4, S3, v2), not a quantity. Read as a number, the 4 of
+    // "GA4 records" and of "GA4 traffic" got two different units and a true line was refused. The name check still covers it.
+    if (/^\d/.test(t.text) && /\p{L}/u.test(s[t.start - 1] ?? "")) continue;
     if (/^\d/.test(t.text)) value = normal(t.text);
     else if (low in NUMBER_WORDS) {
       value = String(NUMBER_WORDS[low]);
