@@ -932,3 +932,35 @@ test("the audit rows of the brief step are labelled Anymem, not Unknown", async 
   assert.ok(audit.length >= 1);
   assert.ok(audit.every((a) => a.harness === "system"), JSON.stringify(audit.map((a) => a.harness)));
 });
+
+// ---------------------------------------------------------------- the preview
+
+test("the brief preview shows what the model wrote and which line a check refuses, and writes nothing", async () => {
+  const app = await world({});
+  const { card, ids } = await subject(app, "wren", ["Wren eats seeds in the morning", "Wren sleeps in the shed"]);
+  model(app, async (lines) => [...lines, { section: "now", text: "Wren never flies", ids: [ids[0]] }]);
+  const before = JSON.stringify([await rows(app, "SELECT * FROM subjects"), await rows(app, "SELECT * FROM links"), await rows(app, "SELECT id, content, updated_at FROM memories"), await rows(app, "SELECT * FROM memory_versions")]);
+  const res = await app.call("/admin/subjects/brief-preview?slug=wren");
+  assert.equal(res.status, 200);
+  assert.equal(res.json.answered, true);
+  assert.equal(res.json.members, 2);
+  assert.deepEqual(res.json.check, { ok: false, check: "unbacked_claim", detail: "a line says not, never or no where the memories it cites do not" });
+  assert.deepEqual(res.json.lines.map((l) => [l.text, l.check.ok]), [["Wren sleeps in the shed", true], ["Wren eats seeds in the morning", true], ["Wren never flies", false]]);
+  assert.equal(app.prompts.length, 1, "one model call");
+  const after = JSON.stringify([await rows(app, "SELECT * FROM subjects"), await rows(app, "SELECT * FROM links"), await rows(app, "SELECT id, content, updated_at FROM memories"), await rows(app, "SELECT * FROM memory_versions")]);
+  assert.equal(after, before, "nothing about the subject, its card or its members changed");
+  assert.ok(card);
+});
+
+test("the brief preview is for the admin token only and needs a slug that exists", async () => {
+  const app = await world({});
+  await subject(app, "wren", ["Wren eats seeds in the morning"]);
+  model(app);
+  const d = await device(app, { allowPrivate: true });
+  assert.equal((await app.call("/admin/subjects/brief-preview?slug=wren", { token: d.token })).status, 403);
+  assert.equal((await app.call("/admin/subjects/brief-preview?slug=wren", { token: null, jwt: app.browserJwt("me@example.com") })).status, 403);
+  assert.equal((await app.call("/admin/subjects/brief-preview")).status, 400);
+  assert.equal((await app.call("/admin/subjects/brief-preview?slug=nobody")).status, 404);
+  app.env.AI.reply(SMALL_MODEL, async () => { throw new Error("down"); });
+  assert.deepEqual((await app.call("/admin/subjects/brief-preview?slug=wren")).json, { ok: true, slug: "wren", members: 1, answered: false, check: null, lines: [] });
+});

@@ -11,6 +11,7 @@ import { cleanLabel, listAudit, recordAudit } from "./audit.js";
 import { takeModelSlot, takeWriteSlot, writeRefused } from "./limits.js";
 import { downloadBackupRoute, exportRoute, listBackupsRoute, runBackupRoute } from "./backup/backup.js";
 import { runMaintenance, runMaintenanceRoute } from "./cron/maintenance.js";
+import { briefPreview } from "./subjects/brief-routes.js";
 import { clusterPreview } from "./subjects/cluster-routes.js";
 import { createDevice, listDevices, revokeDevice, setDevicePrivate } from "./devices.js";
 import { HttpError, errorResponse, json, notFound } from "./http.js";
@@ -73,6 +74,7 @@ const ROUTES = [
   { method: "POST", path: "/backup/run", admin: true, handler: runBackupRoute },
   { method: "POST", path: "/admin/run-maintenance", admin: true, handler: runMaintenanceRoute },
   { method: "GET", path: "/admin/subjects/cluster-preview", admin: true, handler: clusterPreview },
+  { method: "GET", path: "/admin/subjects/brief-preview", admin: true, handler: briefPreview },
   { method: "POST", path: "/vectorize-probe", handler: startProbe },
   { method: "GET", path: "/vectorize-probe", handler: readProbe },
   { method: "GET", path: "/prompt-capsules/core", browser: true, handler: capsuleRoute },

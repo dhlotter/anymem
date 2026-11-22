@@ -64,7 +64,7 @@ export const failuresOf = (reason) => Number(/^model\.fail\.(\d+)$/.exec(reason 
 // status as it is does not move it (an update reads the old row, so the test of the old status holds whatever the order of the columns).
 const CHANGED = "CASE WHEN status <> 'stale' THEN ? ELSE updated_at END";
 
-const nameOf = (row) => (row.description.startsWith(`${row.kind} card for `) ? row.description.slice(`${row.kind} card for `.length) : row.slug);
+export const nameOf = (row) => (row.description.startsWith(`${row.kind} card for `) ? row.description.slice(`${row.kind} card for `.length) : row.slug);
 
 /** A hand written brief. The field is set by hand, so it may be a plain value or a field with a value. */
 export function isPinned(fields) {
@@ -83,12 +83,12 @@ const parse = (text, fallback) => {
 };
 
 /** The newest members a subject is built from, as one statement. A shared subject leaves out members that are also in a private one. */
-const membersSql = (scope) =>
+export const membersSql = (scope) =>
   `SELECT m.id, m.name, m.description, m.body, m.created_at, m.updated_at FROM links l JOIN memories m ON m.id = l.source_id
    WHERE l.target_id = ? AND l.link_type = 'about' AND ${MEMBER_LIVE}${scope === "private" ? "" : ` AND NOT ${IN_PRIVATE}`}
    ORDER BY m.updated_at DESC, m.id DESC LIMIT ${MEMBER_LIMIT}`;
 
-const textOf = (m) => [m.name, m.description, m.body].filter(Boolean).join("\n");
+export const textOf = (m) => [m.name, m.description, m.body].filter(Boolean).join("\n");
 
 /**
  * Build one subject's brief and save it, or mark it stale. The card, its links, the subject row and the audit row are saved in one

@@ -21,6 +21,7 @@ Version 2.3.1. This file says how the Worker is built and why. The routes and se
 | `subjects/hint.js`, `subjects/propose.js`, `subjects/proposal-routes.js` | Proposals. `hint.js` checks the extractor's subject hint, `propose.js` makes a proposed subject, and `proposal-routes.js` holds `POST /subject/accept` and `POST /subject/dismiss`. See "Proposals" below. |
 | `subjects/brief.js` | The brief of a subject. `memberHash` hashes the members a brief was built from. `buildBrief` asks the small model for the lines, with the members as data. `checkBrief` refuses a brief that fails one of the checks. `renderBrief` writes the card text. |
 | `subjects/cluster-routes.js` | `GET /admin/subjects/cluster-preview`. |
+| `subjects/brief-routes.js` | `GET /admin/subjects/brief-preview?slug=`, admin token only. Builds one subject's brief from the same members as the nightly step, checks it as a whole and each line on its own, and writes nothing. One model call. The step throws a refused brief away, so this is where a person reads the line a check refused. |
 | `memory/diff.js` | The one line summary of what a version changed, used by history. |
 | `memory/routes.js` | The handlers for `/entry`, `/list`, `/history`, `/update`, `/append`, `/status`, `/forget`, `/restore`, `/undo`, `/link`, `/unlink`, `/links`. |
 | `search/chunk.js` | Cuts a memory into chunks (1,600 characters, 200 overlap, at paragraph, sentence or word breaks), builds the search keys, and makes the vector ids. |
