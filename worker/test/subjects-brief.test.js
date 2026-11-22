@@ -431,3 +431,18 @@ test("an answer of the wrong shape becomes no lines, which the checker refuses",
   assert.deepEqual(got, { lines: [] });
   assert.equal(checkBrief(got.lines, MEMBERS).check, "bad_shape");
 });
+
+test("a number keeps its unit through markdown emphasis in the memory, the way the line writes it plain", () => {
+  assert.deepEqual(claimsIn("gated in **two** independent places").numbers, [{ value: "2", unit: claimsIn("gated in two independent places").numbers[0].unit }]);
+  assert.deepEqual(claimsIn("about _5_ kilos").numbers, claimsIn("about 5 kilos").numbers);
+  const m = [member("a", "Resubly signups are gated in **two** independent places.")];
+  assert.deepEqual(checkBrief([line("Resubly signups are gated in two independent places.", ["a"])], m), { ok: true });
+  assert.equal(checkBrief([line("Resubly signups are gated in two separate places.", ["a"])], m).check, "uncited_number", "another unit is still refused");
+});
+
+test("a number the line shares with its memory counts toward the two shared words, a stranger line still fails", () => {
+  const m = [member("a", "The living room TV is an LG 55NANO75VPA, a 2021 model on webOS 6.5.3.")];
+  assert.deepEqual(checkBrief([line("It is running webOS 6.5.3.", ["a"])], m), { ok: true });
+  assert.equal(checkBrief([line("It is running Tizen 6.5.3.", ["a"])], m).check, "unbacked_claim", "a name the memory does not have");
+  assert.equal(checkBrief([line("The fridge hums at 6.5.3.", ["a"])], m).check, "unbacked_claim", "numbers count as one word at most, so they cannot carry a line alone");
+});

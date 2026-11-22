@@ -172,9 +172,10 @@ export function claimsIn(text) {
       }
     } else if (KEPT_WORDS.has(low)) out.words.add(low);
     if (value === null) continue;
-    // The word right after a number is its unit. A name, a stop word, a number, a month or a year has none.
+    // The word right after a number is its unit. A name, a stop word, a number, a month or a year has none. Markdown emphasis
+    // between them does not part them: a memory that writes **two** independent places means two independent places.
     const after = tokens[i + 1];
-    const touching = after && /^\s*$/.test(s.slice(t.end, after.start));
+    const touching = after && /^[\s*_`~]*$/.test(s.slice(t.end, after.start));
     const afterLow = after?.text.toLowerCase();
     let unit = "";
     if (touching && after.text === "%") unit = "%";
@@ -303,6 +304,11 @@ function unbackedClaim(text, known) {
   const mine = contentStems(s);
   let shared = 0;
   for (const w of mine) if (known.content.has(w)) shared++;
+  // The numbers and dates a line shares count as one shared word, never more: the number check runs first, so each is already in a
+  // memory the line cites, and 6.5.3 reads as two numbers, which must not carry a line about something else. Without this "It is
+  // running webOS 6.5.3" failed against "a 2021 model on webOS 6.5.3", one word short.
+  const c = claimsIn(s);
+  if (c.numbers.length || c.full.length) shared++;
   if (shared < Math.min(2, mine.size)) return "a line shares fewer than 2 content words with the memories it cites";
   return null;
 }
