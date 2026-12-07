@@ -297,7 +297,7 @@ check("a card with no via still shows, and its brief cannot close its block or s
 _worker_says([_HIT], subjects=[{**_PIP, "brief": "x" * 5000}, {**_PIP, "name": "Corolla", "kind": "asset", "brief": "y" * 5000}])
 _long = rec.run({"prompt": _ASK, "session_id": "card-5"})
 _block = _long[_long.index("- <memory>[card]"):_long.index("- <memory>pip-vet-visit")].strip()
-check("the cards are at most 1800 characters together and 1200 each", len(_block) <= cards.BLOCK_CHARS and all(len(c) <= cards.CARD_CHARS for c in _block.splitlines()))
+check("the cards are at most BLOCK_CHARS characters together and CARD_CHARS each", len(_block) <= cards.BLOCK_CHARS and all(len(c) <= cards.CARD_CHARS for c in _block.splitlines()))
 _items = [{"name": "n", "description": "d" * 400, "body": "b" * 320}] * 5
 check("the card does not use up the memories' own budget", rec.render(_items, _block).replace(_block + "\n", "") == rec.render(_items))
 check("render with no memories prints nothing, a card alone is not output", rec.render([], _block) == "")

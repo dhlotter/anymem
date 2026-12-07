@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from hm import injection
 
-CARD_CHARS = 1200   # one card, its header line included
-BLOCK_CHARS = 1800  # every card together, the <memory> tags included
+CARD_CHARS = 2300   # one card, its header line included: room for a whole brief (the Worker caps it at 1800) and its Notes line
+BLOCK_CHARS = 3400  # every card together, the <memory> tags included
 MARK = "- <memory>[card] "  # how a card line starts, for a reader that counts the memory lines around it
 MIN_BRIEF = 80      # a card squeezed below this many characters of brief is left out, not shown as a stub
 
@@ -18,6 +18,17 @@ MIN_BRIEF = 80      # a card squeezed below this many characters of brief is lef
 def _line(text) -> str:
     """Stored text on one line, fenced."""
     return injection.fence(" ".join(str(text).split()))
+
+
+def _brief(text) -> str:
+    """A sectioned brief on one line. A heading line ("Now") followed by "- " lines gets a colon, so "Now: - fact" still reads as a
+    section once the line breaks are gone."""
+    lines = [l.strip() for l in str(text).splitlines() if l.strip()]
+    out = []
+    for i, l in enumerate(lines):
+        heading = not l.startswith("- ") and i + 1 < len(lines) and lines[i + 1].startswith("- ") and not l.endswith(":")
+        out.append(l + ":" if heading else l)
+    return _line("\n".join(out))
 
 
 def _cut(text: str, limit: int) -> str:
@@ -34,7 +45,7 @@ def block(subjects: list, shown_ids) -> str:
         if not shown or (isinstance(via, list) and not shown.intersection(str(v) for v in via)):
             continue
         head = f"[card] {_line(s.get('name') or s.get('slug') or '')} ({_line(s.get('kind') or 'subject')})"
-        brief = _line(s.get("brief") or "")
+        brief = _brief(s.get("brief") or "")
         room = min(CARD_CHARS, BLOCK_CHARS - used) - len("- <memory>: </memory>") - len(head)
         if room < MIN_BRIEF:
             break
