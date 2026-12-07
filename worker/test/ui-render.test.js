@@ -571,16 +571,17 @@ test("a retired subject says so and offers to bring it back instead of Retire", 
 
 test("the fields form offers the keys of the subject's kind and never one of another kind", () => {
   const names = (kind) => [...String(fieldsForm(subject(BENIGN, { kind, fields: {} }))).matchAll(/<input name="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(names("person"), ["relationship", "known_as", "work", "contact", "birthday"]);
-  assert.deepEqual(names("pet"), ["name", "species", "breed", "born", "vet", "status", "health_note"]);
-  assert.deepEqual(names("topic"), ["what"]);
+  assert.deepEqual(names("person"), ["relationship", "known_as", "work", "contact", "birthday", "notes_at"]);
+  assert.deepEqual(names("pet"), ["name", "species", "breed", "born", "vet", "status", "health_note", "notes_at"]);
+  assert.deepEqual(names("product"), ["what", "status", "repo", "url", "notes_at"]);
+  assert.deepEqual(names("topic"), ["what", "notes_at"]);
   assert.deepEqual(names("nonsense"), []);
   assert.match(String(fieldsForm(subject(BENIGN))), /<input name="vet" value="plain" maxlength="200"/);
 });
 
 test("the new subject form asks for kind, name, slug and brief, and the slug has the Worker's rule", () => {
   const out = String(newForm());
-  assert.deepEqual([...out.matchAll(/<option value="([^"]+)">/g)].map((m) => m[1]), ["person", "pet", "asset", "project", "area", "topic"]);
+  assert.deepEqual([...out.matchAll(/<option value="([^"]+)">/g)].map((m) => m[1]), ["person", "pet", "asset", "product", "project", "area", "topic"]);
   for (const name of ["name", "slug", "brief"]) assert.match(out, new RegExp(`name="${name}"`), name);
   assert.match(out, /name="slug" required minlength="2" maxlength="40" pattern="\[a-z0-9\]\+\(-\[a-z0-9\]\+\)\*"/);
 });

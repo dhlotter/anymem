@@ -39,8 +39,8 @@ PIP = {"name": "pip-fears-thunder", "type": "user", "description": "Pip is the u
 HINT = {"name": "Pip", "kind": "pet"}
 
 # the prompt
-check("the prompt asks for a subject hint and still formats", "Set it only when the memory introduces a named person, pet, vehicle, property, project or topic" in cap.PROMPT and "At most one subject per memory" in cap.PROMPT)
-check("the prompt says never for a general rule or a company or tool", "Never set it for a general rule or preference" in cap.PROMPT and "never for a company or a tool unless it is the user's own project" in cap.PROMPT)
+check("the prompt asks for a subject hint and still formats", "Set it only when the memory introduces a named person, pet, vehicle, property, product, project or topic" in cap.PROMPT and "At most one subject per memory" in cap.PROMPT)
+check("the prompt says never for a general rule or a company or tool", "Never set it for a general rule or preference" in cap.PROMPT and "never for a company or a tool unless it is the user's own product or project" in cap.PROMPT)
 filled = cap.PROMPT % (5, "known", "USER: hello")
 check("the filled prompt keeps the subject element in the JSON line", '"subject": {"name"' in filled and "USER: hello" in filled)
 check("the prompt has no dash connectors", "—" not in cap.PROMPT and "–" not in cap.PROMPT)

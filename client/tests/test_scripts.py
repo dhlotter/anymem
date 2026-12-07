@@ -267,6 +267,12 @@ check("a slug with no subject is a plain error, exit 1", rc == 1 and "No subject
 rc, out, err = run("subject", "set", "pip", "vet", "the key is sk-" + "a1b2c3d4" * 4)
 check("a field value that holds a secret is refused before anything is sent", rc == 2 and srv.requests == [] and "secret" in err)
 
+rc, out, err = run("subject", "kind", "pip", "asset")
+check("subject kind sends the new kind to /subject/update by slug", rc == 0 and last()[1] == "/subject/update" and last()[2] == {"slug": "pip", "kind": "asset"} and out.strip() == "pip is now a asset")
+rc, out, err = run("subject", "kind", "pip", "gadget")
+check("a kind outside the list is refused before sending, exit 2", rc == 2 and srv.requests == [])
+run("subject", "kind", "pip", "pet")
+
 rc, out, err = run("subject", "alias", "pip", "Pippin")
 check("subject alias reads the aliases, then sends the old ones and the new one, lowercase", rc == 0 and [r[1].split("?")[0] for r in srv.requests] == ["/subject", "/subject/update"]
       and query(srv.requests[0][1])["slug"] == ["pip"] and last()[2] == {"slug": "pip", "aliases": ["pippin"]} and out.strip() == "added alias pippin")

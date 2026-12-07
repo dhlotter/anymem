@@ -119,6 +119,21 @@ test("POST /subject/update merges fields, replaces aliases and moves status and 
   assert.equal((await post(app, "/subject/update", { status: "active" })).status, 404);
 });
 
+test("POST /subject/update changes the kind, the card's description and tag follow, and a field the new kind lacks is refused", async () => {
+  const app = await createApp();
+  const { id } = await add(app, { slug: "fieldnotes", kind: "project", name: "Fieldnotes", fields: { what: "a notes app", owner: "me" } });
+  const refused = await post(app, "/subject/update", { slug: "fieldnotes", kind: "product" });
+  assert.deepEqual([refused.status, refused.json.code], [400, "bad_field"], "owner is not a field of a product, so nothing is lost");
+  assert.equal((await post(app, "/subject/update", { slug: "fieldnotes", kind: "gadget" })).json.code, "bad_kind");
+  const res = await post(app, "/subject/update", { slug: "fieldnotes", kind: "product", fields: { owner: null, url: "https://fieldnotes.example" } });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.deepEqual([res.json.subject.kind, res.json.subject.name, Object.keys(res.json.subject.fields).sort()], ["product", "Fieldnotes", ["brief_pinned", "url", "what"]]);
+  const card = (await app.call(`/entry?id=${id}`)).json.entry;
+  assert.equal(card.description, "product card for Fieldnotes");
+  assert.deepEqual(card.tags, ["subject", "subject-kind:product", "subject:fieldnotes"]);
+  assert.equal(card.body, "A small brown dog.", "the brief stays");
+});
+
 test("a new brief or name writes a new version of the card memory with the reason update", async () => {
   const app = await createApp();
   const { id } = await add(app);

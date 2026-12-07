@@ -98,7 +98,7 @@ CREATE TABLE IF NOT EXISTS link_rejections (
 CREATE TABLE IF NOT EXISTS subjects (
   id TEXT PRIMARY KEY,
   slug TEXT NOT NULL UNIQUE,
-  kind TEXT NOT NULL CHECK (kind IN ('person','pet','asset','project','area','topic')),
+  kind TEXT NOT NULL CHECK (kind IN ('person','pet','asset','product','project','area','topic')),
   status TEXT NOT NULL CHECK (status IN ('proposed','active','stale','retired')),
   scope TEXT NOT NULL DEFAULT 'shared' CHECK (scope IN ('shared','private')),
   fields TEXT NOT NULL DEFAULT '{}',

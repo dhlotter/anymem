@@ -62,16 +62,6 @@ test("tags the system writes by itself never group, however many memories share 
   assert.equal((await rows(app, "SELECT COUNT(*) AS n FROM subjects"))[0].n, 0);
 });
 
-test("a group named by a leading word takes two words when 4 in 5 of its memories share the second one", async () => {
-  const app = await clusterApp();
-  await group(app, { n: 5, topic: "paperpast", lead: "paper-past" });
-  await group(app, { n: 5, topic: "corolla", lead: "corolla" }); // the second word is a number, so the name stays one word
-  await indexAll(app);
-  const propose = stubPropose();
-  await runStep(app, clusterStep, { propose });
-  assert.deepEqual(names(propose.calls), ["corolla", "paper-past"]);
-});
-
 test("a shared project makes a project proposal", async () => {
   const app = await clusterApp();
   await group(app, { n: 5, topic: "garden", project: "garden-app" });
@@ -81,19 +71,18 @@ test("a shared project makes a project proposal", async () => {
   assert.deepEqual(propose.calls.map((c) => [c.name, c.kind]), [["garden-app", "project"]]);
 });
 
-test("a shared leading word of the memory name groups, a stop word and a short word do not", async () => {
+test("a shared leading word of the memory name no longer groups, it named words such as answer and read", async () => {
   const app = await clusterApp();
   await group(app, { n: 5, topic: "corolla", lead: "corolla" });
-  await group(app, { n: 5, topic: "update", lead: "update" }); // a common word
-  await group(app, { n: 5, topic: "van", lead: "van" }); // three letters
+  await group(app, { n: 5, topic: "answer", lead: "answer" });
   await indexAll(app);
   const propose = stubPropose();
   const { summary } = await runStep(app, clusterStep, { propose });
-  assert.deepEqual(names(propose.calls), ["corolla"]);
-  assert.equal(summary.groups, 1);
+  assert.deepEqual(propose.calls, []);
+  assert.equal(summary.groups, 0);
 });
 
-test("a tag and a leading word with the same text are one group, and a project wins the kind", async () => {
+test("a tag and a project with the same text are one group, and a project wins the kind", async () => {
   const app = await clusterApp();
   const ids = await group(app, { n: 3, topic: "pipeline", lead: "pipeline", tag: "pipeline" });
   const more = await group(app, { n: 3, topic: "pipeline", tag: "pipeline", project: "pipeline" });

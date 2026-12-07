@@ -7,7 +7,7 @@ import { parseMemory } from "../memory/parse.js";
 import { LIVE } from "../system.js";
 import { DROP_PRIVATE_EVIDENCE_SQL, SHED_ON_SHARE_SQL } from "./private.js";
 
-export const KINDS = ["person", "pet", "asset", "project", "area", "topic"];
+export const KINDS = ["person", "pet", "asset", "product", "project", "area", "topic"];
 export const STATUSES = ["proposed", "active", "stale", "retired"];
 /** The statuses a person may set. The other two belong to the system. */
 export const SETTABLE_STATUSES = ["active", "retired"];
@@ -17,12 +17,13 @@ export const SCOPES = ["shared", "private"];
  * brief written by hand that the nightly step never rebuilds. Saving a brief through update sets it, and null removes it.
  */
 export const FIELD_KEYS = {
-  person: ["relationship", "known_as", "work", "contact", "birthday", "brief_pinned"],
-  pet: ["name", "species", "breed", "born", "vet", "status", "health_note", "brief_pinned"],
-  asset: ["type", "name", "identifier", "acquired", "status", "value_note", "brief_pinned"],
-  project: ["what", "status", "owner", "repo", "brief_pinned"],
-  area: ["what", "status", "brief_pinned"],
-  topic: ["what", "brief_pinned"],
+  person: ["relationship", "known_as", "work", "contact", "birthday", "notes_at", "brief_pinned"],
+  pet: ["name", "species", "breed", "born", "vet", "status", "health_note", "notes_at", "brief_pinned"],
+  asset: ["type", "name", "identifier", "acquired", "status", "value_note", "notes_at", "brief_pinned"],
+  product: ["what", "status", "repo", "url", "notes_at", "brief_pinned"],
+  project: ["what", "status", "owner", "repo", "notes_at", "brief_pinned"],
+  area: ["what", "status", "notes_at", "brief_pinned"],
+  topic: ["what", "notes_at", "brief_pinned"],
 };
 
 export const MEMBER_CAP = 200;
@@ -86,11 +87,12 @@ export function mergeFields(kind, current, input, at) {
   if (input === null || typeof input !== "object" || Array.isArray(input)) throw badRequest("fields must be an object.", "bad_field");
   const out = { ...current };
   for (const [key, value] of Object.entries(input)) {
-    if (!FIELD_KEYS[kind].includes(key)) throw badRequest(`${key} is not a field of a ${kind}. Use ${FIELD_KEYS[kind].join(", ")}.`, "bad_field");
+    // Removing a key is allowed whatever the kind, so a subject that changes kind can drop a field its new kind does not have.
     if (value === null) {
       delete out[key];
       continue;
     }
+    if (!FIELD_KEYS[kind].includes(key)) throw badRequest(`${key} is not a field of a ${kind}. Use ${FIELD_KEYS[kind].join(", ")}.`, "bad_field");
     out[key] = { value: checkText(value, MAX_VALUE_CHARS, `The value of ${key} (send null to remove it)`, "bad_field"), confirmed_at: at, source: "user" };
   }
   return out;
@@ -200,8 +202,9 @@ export function createSubjectStore(db, now = Date.now) {
 
     /**
      * Change a subject. fields merge (null removes a key), aliases replace the list, a new brief or name writes a new version of the card.
+     * A new kind is refused while the subject holds a field the new kind does not have, so no field is lost on the way.
      * @param {string} id
-     * @param {{name?: string, brief?: string, fields?: unknown, aliases?: unknown, scope?: string, status?: string}} f
+     * @param {{name?: string, kind?: string, brief?: string, fields?: unknown, aliases?: unknown, scope?: string, status?: string}} f
      */
     async update(id, f) {
       const cur = await row("id", id);
@@ -214,6 +217,8 @@ export function createSubjectStore(db, now = Date.now) {
         set.status = f.status;
       }
       if (f.aliases !== undefined) set.aliases = JSON.stringify(checkAliases(f.aliases));
+      const kind = f.kind === undefined ? cur.kind : checkKind(f.kind);
+      const rekind = kind !== cur.kind;
       const name = f.name === undefined ? nameOf(cur) : checkName(f.name);
       // A dismissed proposal that comes back is a subject now, and the one line the system wrote is not a brief, the same as when it is accepted.
       const revived = f.status === "active" && cur.status === "retired" && f.brief === undefined && cur.body.trim() === PROPOSED_BRIEF;
@@ -221,11 +226,19 @@ export function createSubjectStore(db, now = Date.now) {
       // A changed brief was written by a person, so it is pinned too, unless the same request says otherwise.
       const written = f.brief !== undefined && brief !== cur.body.trim();
       const fieldsIn = written ? withPin(f.fields, brief) : f.fields;
-      if (fieldsIn !== undefined) set.fields = JSON.stringify(mergeFields(cur.kind, JSON.parse(cur.fields), fieldsIn, at));
+      const fieldsNow = fieldsIn === undefined ? JSON.parse(cur.fields) : mergeFields(kind, JSON.parse(cur.fields), fieldsIn, at);
+      if (fieldsIn !== undefined) set.fields = JSON.stringify(fieldsNow);
+      if (rekind) {
+        const kept = Object.keys(fieldsNow).filter((key) => !FIELD_KEYS[kind].includes(key));
+        if (kept.length) throw badRequest(`A ${kind} has no field ${kept.join(", ")}. Send it as null to remove it.`, "bad_field");
+        set.kind = kind;
+      }
       // The person's text cites no memory. The links of an earlier system build go in the same batch as the new text, or forgetting a
       // memory that build cited would blank the person's own brief and its versions.
       const own = written ? [db.prepare("DELETE FROM links WHERE source_id = ? AND link_type = 'derived_from'").bind(id)] : [];
-      if (f.name !== undefined || f.brief !== undefined || revived) await memories.update({ id, content: cardContent({ slug: cur.slug, kind: cur.kind, name, brief }), extra: own });
+      // A new kind is in the card's description and its subject-kind tag, so the card gets a new version too.
+      const tags = rekind ? ["subject", `subject:${cur.slug}`, `subject-kind:${kind}`] : undefined;
+      if (f.name !== undefined || f.brief !== undefined || revived || rekind) await memories.update({ id, content: cardContent({ slug: cur.slug, kind, name, brief }), tags, extra: own });
       set.updated_at = at;
       const columns = Object.keys(set);
       const save = db.prepare(`UPDATE subjects SET ${columns.map((c) => `${c} = ?`).join(", ")} WHERE id = ?`).bind(...columns.map((c) => set[c]), id);

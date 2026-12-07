@@ -1,4 +1,4 @@
-"""`subject.py list | show SLUG | add KIND SLUG NAME | set SLUG FIELD VALUE | alias SLUG NAME | scope SLUG shared|private | retire SLUG | accept SLUG | dismiss SLUG`:
+"""`subject.py list | show SLUG | add KIND SLUG NAME | set SLUG FIELD VALUE | kind SLUG KIND | alias SLUG NAME | scope SLUG shared|private | retire SLUG | accept SLUG | dismiss SLUG`:
 the things memories are about (a person, a pet, a car, a project) and the short brief that describes each one. Make or change one only
 when the person asks. The Worker writes the card memory, never write one by hand.
 The system proposes subjects on its own (status proposed). Only the person decides: accept and dismiss are theirs to run, never the agent's."""
@@ -12,9 +12,9 @@ from urllib.parse import urlencode
 from hm import api, private, shapes, skill
 
 COMMAND = "subject"
-HELP = "list, show, add and change subjects (a person, a pet, an asset, a project, an area, a topic)"
+HELP = "list, show, add and change subjects (a person, a pet, an asset, a product, a project, an area, a topic)"
 
-KINDS = ("person", "pet", "asset", "project", "area", "topic")
+KINDS = ("person", "pet", "asset", "product", "project", "area", "topic")
 STATUSES = ("proposed", "active", "stale", "retired")
 SLUG = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")  # the Worker's rule, 2 to 40 characters
 
@@ -37,6 +37,9 @@ def register(parser):
     setf.add_argument("slug", metavar="SLUG")
     setf.add_argument("field", metavar="FIELD")
     setf.add_argument("value", metavar="VALUE")
+    kind = sub.add_parser("kind", help="change what kind of thing the subject is, such as project to product")
+    kind.add_argument("slug", metavar="SLUG")
+    kind.add_argument("kind", metavar="KIND", choices=KINDS, help="one of " + ", ".join(KINDS))
     alias = sub.add_parser("alias", help="add another name the subject goes by")
     alias.add_argument("slug", metavar="SLUG")
     alias.add_argument("name", metavar="NAME")
@@ -148,6 +151,12 @@ def _alias(ns) -> int:
     return 0
 
 
+def _kind(ns) -> int:
+    _update(ns.slug, kind=ns.kind)
+    print(f"{ns.slug} is now a {ns.kind}")
+    return 0
+
+
 def _scope(ns) -> int:
     _update(ns.slug, scope=ns.scope)
     print(f"{ns.slug} is now {ns.scope}")
@@ -176,4 +185,4 @@ def _dismiss(ns) -> int:
 
 
 def run(ns):
-    return {"list": _list, "show": _show, "add": _add, "set": _set, "alias": _alias, "scope": _scope, "retire": _retire, "accept": _accept, "dismiss": _dismiss}[ns.subject_action](ns)
+    return {"list": _list, "show": _show, "add": _add, "set": _set, "alias": _alias, "kind": _kind, "scope": _scope, "retire": _retire, "accept": _accept, "dismiss": _dismiss}[ns.subject_action](ns)

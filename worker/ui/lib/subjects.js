@@ -2,16 +2,17 @@
 // The kinds, statuses and field keys are the Worker's (worker/subjects/store.js), kept here so a form offers exactly what it accepts.
 import { hashFor } from "./route.js";
 
-export const KINDS = ["person", "pet", "asset", "project", "area", "topic"];
+export const KINDS = ["person", "pet", "asset", "product", "project", "area", "topic"];
 export const STATUSES = ["proposed", "active", "stale", "retired"];
 export const SCOPES = ["shared", "private"];
 export const FIELD_KEYS = {
-  person: ["relationship", "known_as", "work", "contact", "birthday"],
-  pet: ["name", "species", "breed", "born", "vet", "status", "health_note"],
-  asset: ["type", "name", "identifier", "acquired", "status", "value_note"],
-  project: ["what", "status", "owner", "repo"],
-  area: ["what", "status"],
-  topic: ["what"],
+  person: ["relationship", "known_as", "work", "contact", "birthday", "notes_at"],
+  pet: ["name", "species", "breed", "born", "vet", "status", "health_note", "notes_at"],
+  asset: ["type", "name", "identifier", "acquired", "status", "value_note", "notes_at"],
+  product: ["what", "status", "repo", "url", "notes_at"],
+  project: ["what", "status", "owner", "repo", "notes_at"],
+  area: ["what", "status", "notes_at"],
+  topic: ["what", "notes_at"],
 };
 export const FILTER_KEYS = ["kind", "status", "scope", "q", "sort"];
 

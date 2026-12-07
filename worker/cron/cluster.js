@@ -2,8 +2,8 @@
 // that share a name, and proposes a subject for a group of five or more. A proposal is only a question for the person
 // (a pending card), nothing is linked to a subject until they click Accept.
 //
-// The signals are free and deterministic. A group is a shared plain tag, a shared project, or a shared leading word of
-// the memory name. Then the vectors check that the group is really about one thing: the mean cosine of the members must
+// The signals are free and deterministic. A group is a shared plain tag or a shared project. The leading word of a memory
+// name was a signal too until 2.4.0: it proposed words such as answer, read and push, which name nothing. Then the vectors check that the group is really about one thing: the mean cosine of the members must
 // be 0.55 or more. A group that cannot be checked because the budget is gone is dropped and tried again tomorrow, it is
 // never proposed unchecked. A memory with an about link to any subject (a private one too) is not a candidate, so a
 // proposal never pulls a private subject's members into a shared one. At most three proposals a night, and none while the
@@ -31,7 +31,6 @@ export const DROP_DAYS = 7;
 const MEMO_KEEP_DAYS = 14;
 const MEMO_MAX = 200;
 const FETCH = 3000;
-const MIN_TOKEN = 4;
 const MAX_DROPPED = 50;
 
 // Subrequests. Three reads open the step (candidates, their tags, the subjects that exist), a check is one getByIds call,
@@ -46,9 +45,8 @@ const PROPOSE_COST = 10;
 // project column (the parser lifts it out of the tags), and status and kind are reserved the same way.
 const AUTO_TAG = /^(auto-capture|duplicate-candidate|subject|subject:.*|subject-kind:.*|captured-by:.*|session:.*|status:.*|project:.*|capsule:.*|capsule-slot:.*)$/;
 const TAG = /^[a-z][a-z0-9-]*$/;
-const TOKEN = /^[a-z][a-z0-9]*$/;
 
-// Words that open many capture names without naming a thing. Both a leading name word and a group name are checked against it.
+// Words that name nothing. A group name is checked against it.
 export const STOP = new Set(
   `about above across after again against all also always and any are around because before being below between both but can could
    did does doing down during each either else even ever every few for from further had has have having her here him his how into its
@@ -67,12 +65,6 @@ export const STOP = new Set(
 export function slugOf(text) {
   const slug = String(text ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
   return slug.length >= 2 && slug.length <= 40 ? slug : null;
-}
-
-/** The first word of a memory name that can open a group, or null. */
-function leadToken(name) {
-  const token = (name ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).find(Boolean);
-  return token && token.length >= MIN_TOKEN && TOKEN.test(token) && !STOP.has(token) ? token : null;
 }
 
 const round2 = (n) => Math.round(n * 100) / 100;
@@ -172,23 +164,7 @@ function isTaken(taken, slug) {
   return false;
 }
 
-/**
- * A group built from a leading name word is named by two words when 4 in 5 of its memories share the second word as well
- * (paper-past-publish-slot and paper-past-captions give paper-past, not paper). Otherwise it keeps the one word.
- */
-function twoWordName(g) {
-  if (g.source !== "token") return g;
-  const second = new Map();
-  for (const m of g.members) {
-    const rest = (m.name ?? "").toLowerCase().startsWith(`${g.slug}-`) ? (m.name ?? "").toLowerCase().slice(g.slug.length + 1).split(/[^\p{L}\p{N}]+/u)[0] : "";
-    if (rest && rest.length >= MIN_TOKEN && TOKEN.test(rest) && !STOP.has(rest)) second.set(rest, (second.get(rest) ?? 0) + 1);
-  }
-  const [word, n] = [...second.entries()].sort((a, b) => b[1] - a[1])[0] ?? [];
-  const slug = word && n / g.members.length >= 0.8 ? slugOf(`${g.slug}-${word}`) : null;
-  return slug ? { ...g, slug, name: slug } : g;
-}
-
-/** Groups of memories by shared project, plain tag and leading name word. A group with one slug can have several signals. */
+/** Groups of memories by shared project and plain tag. A group with one slug can have both signals. */
 function groupUp({ memories, tags }) {
   const byId = new Map(memories.map((m) => [m.id, m]));
   const groups = new Map();
@@ -203,8 +179,6 @@ function groupUp({ memories, tags }) {
       const slug = slugOf(m.project);
       if (slug) add(slug, "project", m.id);
     }
-    const token = leadToken(m.name);
-    if (token) add(token, "token", m.id);
   }
   for (const { id, tag } of tags) {
     if (byId.has(id) && !AUTO_TAG.test(tag) && TAG.test(tag) && slugOf(tag) === tag) add(tag, "tag", id);
@@ -215,11 +189,10 @@ function groupUp({ memories, tags }) {
       slug: g.slug,
       name: g.slug,
       kind: g.sources.has("project") ? "project" : "topic",
-      source: ["project", "tag", "token"].find((s) => g.sources.has(s)),
+      source: g.sources.has("project") ? "project" : "tag",
       // newest first, which is also the order the cohesion sample is taken in
       members: [...g.ids].map((id) => byId.get(id)).sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : -1)),
     }))
-    .map(twoWordName)
     .sort((a, b) => b.members.length - a.members.length || (a.slug < b.slug ? -1 : 1));
 }
 
