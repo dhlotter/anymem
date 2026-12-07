@@ -175,15 +175,41 @@ test("a subject with no live member, a trashed member or a closed member has not
   assert.equal(empty.ids.length, 0);
 });
 
-test("the prompt holds the newest 20 members, each with its id and date", async () => {
+test("the prompt holds the newest 24 members and the first 6, newest first, each with its id and date", async () => {
   const app = await world();
-  const { ids } = await subject(app, "pip", Array.from({ length: 25 }, (_, i) => `Pip fact number ${i}.`));
+  const { ids } = await subject(app, "pip", Array.from({ length: 40 }, (_, i) => `Pip fact number ${i}.`));
   model(app, async () => [{ section: "now", text: "Pip has facts.", ids: [ids.at(-1)] }]);
   await run(app);
   const shown = blocks(app.prompts[0]);
-  assert.equal(shown.length, 20);
-  assert.deepEqual(shown.map((b) => b.id), ids.slice(5).reverse(), "newest first");
+  assert.equal(shown.length, 30);
+  assert.deepEqual(shown.map((b) => b.id), [...ids.slice(16).reverse(), ...ids.slice(0, 6).reverse()], "newest first, the first ones last");
   assert.match(shown[0].date, /^2026-/);
+});
+
+test("a brief that cites more than 20 memories links every one of them, so forgetting any blanks it", async () => {
+  const app = await world();
+  const { card, ids } = await subject(app, "pip", Array.from({ length: 24 }, (_, i) => `Pip fact number ${i}.`));
+  // Eight lines that cite three memories each: 24 cited ids, past the old cut of 20.
+  model(app, async (lines) => Array.from({ length: 8 }, (_, i) => ({ ...lines[i * 3], ids: lines.slice(i * 3, i * 3 + 3).flatMap((l) => l.ids) })));
+  const { out } = await run(app);
+  assert.equal(out.built, 1, JSON.stringify(out));
+  const linked = (await rows(app, "SELECT target_id FROM links WHERE source_id = ? AND link_type = 'derived_from'", card)).map((r) => r.target_id).sort();
+  assert.deepEqual(linked, [...ids].sort());
+});
+
+test("a subject with notes_at gets a Notes line on top of its brief, and BRIEF_MODEL picks the model", async () => {
+  const app = await world({ ...ON, BRIEF_MODEL: "@cf/test/brief-model" });
+  const { card } = await subject(app, "fieldnotes", ["Fieldnotes went live on 1 March 2026."], { kind: "product", name: "Fieldnotes", fields: { notes_at: { value: "/notes/Fieldnotes.md" } } });
+  app.prompts = [];
+  app.env.AI.reply("@cf/test/brief-model", async (input) => {
+    const prompt = input.messages[1].content;
+    app.prompts.push(prompt);
+    return { response: { lines: blocks(prompt).map((b) => ({ section: "what", text: b.text.split("\n").at(-1), ids: [b.id] })) } };
+  });
+  const { out } = await run(app);
+  assert.equal(out.built, 1, JSON.stringify(out));
+  const body = (await row(app, card)).body;
+  assert.equal(body, "Notes: /notes/Fieldnotes.md\n\nWhat it is\n- Fieldnotes went live on 1 March 2026.");
 });
 
 // ------------------------------------------------------------------ a brief that fails a check

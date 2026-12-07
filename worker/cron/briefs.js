@@ -27,7 +27,7 @@
 // a link, so it has its own switch.
 import { auditStatement } from "../audit.js";
 import { createStore } from "../memory/store.js";
-import { buildBrief, checkBrief, MEMBER_LIMIT, memberHash, renderBrief, withBrief } from "../subjects/brief.js";
+import { buildBrief, checkBrief, MAX_IDS, MAX_LINES, memberHash, NEWEST_MEMBERS, OLDEST_MEMBERS, renderBrief, withBrief } from "../subjects/brief.js";
 import { briefsOn } from "../subjects/auto.js";
 import { auditRow, CLEAR_COST, CLEARED, clearIneligible } from "../subjects/clear.js";
 
@@ -82,13 +82,27 @@ const parse = (text, fallback) => {
   }
 };
 
-/** The newest members a subject is built from, as one statement. A shared subject leaves out members that are also in a private one. */
+// A brief reads a subject's newest members, which say where it stands, and its first ones, which usually say what it is. The two
+// row numbers below pick both, the same way here and in the step's hash query, so a change to either set makes a rebuild.
+const NEWEST = "ROW_NUMBER() OVER (PARTITION BY l.target_id ORDER BY m.updated_at DESC, m.id DESC)";
+const OLDEST = "ROW_NUMBER() OVER (PARTITION BY l.target_id ORDER BY m.created_at, m.id)";
+const PICKED = `newest <= ${NEWEST_MEMBERS} OR oldest <= ${OLDEST_MEMBERS}`;
+
+/** The members a subject is built from, newest first, as one statement. A shared subject leaves out members that are also in a private one. */
 export const membersSql = (scope) =>
-  `SELECT m.id, m.name, m.description, m.body, m.created_at, m.updated_at FROM links l JOIN memories m ON m.id = l.source_id
-   WHERE l.target_id = ? AND l.link_type = 'about' AND ${MEMBER_LIVE}${scope === "private" ? "" : ` AND NOT ${IN_PRIVATE}`}
-   ORDER BY m.updated_at DESC, m.id DESC LIMIT ${MEMBER_LIMIT}`;
+  `SELECT id, name, description, body, created_at, updated_at FROM (
+     SELECT m.id, m.name, m.description, m.body, m.created_at, m.updated_at, ${NEWEST} AS newest, ${OLDEST} AS oldest FROM links l JOIN memories m ON m.id = l.source_id
+     WHERE l.target_id = ? AND l.link_type = 'about' AND ${MEMBER_LIVE}${scope === "private" ? "" : ` AND NOT ${IN_PRIVATE}`}
+   ) WHERE ${PICKED} ORDER BY updated_at DESC, id DESC`;
 
 export const textOf = (m) => [m.name, m.description, m.body].filter(Boolean).join("\n");
+
+/** Where the subject's fuller notes live, the notes_at field a person set, as the brief's first line. Empty when it is not set. */
+export function notesLine(fields) {
+  const f = fields?.notes_at;
+  const v = typeof f === "object" && f !== null ? f.value : f;
+  return typeof v === "string" && v.trim() ? `Notes: ${v.trim().replace(/\s+/g, " ")}\n\n` : "";
+}
 
 /**
  * Build one subject's brief and save it, or mark it stale. The card, its links, the subject row and the audit row are saved in one
@@ -123,9 +137,10 @@ async function buildOne(env, { now, store }, subject, shown) {
     .all();
   const fresh = results.map((m) => ({ ...m, text: textOf(m) }));
   const checked = checkBrief(answer.lines, fresh);
-  const cited = [...new Set(answer.lines.flatMap((l) => l.ids))].slice(0, 20);
+  // Every cited memory gets its derived_from link, never a cut list: forgetting a cited memory blanks the brief through that link.
+  const cited = [...new Set(answer.lines.flatMap((l) => l.ids))].slice(0, MAX_LINES * MAX_IDS);
   // A card that was edited by hand may have lost its frontmatter, and then there is nowhere to put a brief.
-  const content = checked.ok ? withBrief(subject.content, renderBrief(answer.lines)) : null;
+  const content = checked.ok ? withBrief(subject.content, notesLine(subject.fields) + renderBrief(answer.lines)) : null;
   const failure = checked.ok ? (content === null ? "bad_card" : null) : checked.check;
   if (failure) {
     await env.DB.batch([
@@ -206,10 +221,10 @@ export async function briefsStep(env, { now, budget }) {
       ),
       env.DB.prepare(
         `SELECT sid, id, updated_at FROM (
-           SELECT l.target_id AS sid, m.id AS id, m.updated_at AS updated_at, ROW_NUMBER() OVER (PARTITION BY l.target_id ORDER BY m.updated_at DESC, m.id DESC) AS rn
+           SELECT l.target_id AS sid, m.id AS id, m.updated_at AS updated_at, ${NEWEST} AS newest, ${OLDEST} AS oldest
            FROM links l JOIN subjects s ON s.id = l.target_id AND s.status IN ('active', 'stale') JOIN memories m ON m.id = l.source_id
            WHERE l.link_type = 'about' AND ${MEMBER_LIVE} AND (s.scope = 'private' OR NOT ${IN_PRIVATE})
-         ) WHERE rn <= ${MEMBER_LIMIT}`,
+         ) WHERE ${PICKED}`,
       ),
     ])
   ).map((r) => r.results);
