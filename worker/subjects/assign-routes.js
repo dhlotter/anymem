@@ -1,11 +1,16 @@
 // GET /admin/subjects/assign-preview. Shows the links assignment WOULD make for recent memories, and writes nothing.
 // It works whatever SUBJECTS and SUBJECTS_AUTO say, so a person can see what switching them on would do before doing it.
+// POST /admin/subjects/assign-apply walks the same pages and makes those links, the way a new write makes them. It is how memories
+// saved before a subject existed join it. It needs SUBJECTS and SUBJECTS_AUTO on, proposes nothing, and a second run adds nothing.
 // A page is small because each memory costs about eight subrequests (four to find its neighbours, one to drop cards, three
 // to decide), and a request may make 50 on the free plan.
-import { badRequest, intParam, json } from "../http.js";
+import { createCounters } from "../counters.js";
+import { badRequest, conflict, intParam, json } from "../http.js";
 import { findNeighbours } from "../write/neighbours.js";
 import { LIVE } from "../system.js";
+import { afterSubjects } from "./after.js";
 import { assignMemory, withoutCards } from "./assign.js";
+import { autoOn } from "./auto.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const PAGE_DEFAULT = 3;
@@ -25,8 +30,21 @@ const snippetOf = (body) => {
  * snippet, links: [{slug, confidence, how}], ambiguous, skipped}], next_cursor}. A memory that is already linked to a
  * subject shows only the links it does not have yet.
  */
-export async function assignPreview({ env, url, now, memoryIds }) {
-  const days = intParam(url, "days", { min: 1, max: 365, fallback: 7 });
+export const assignPreview = (c) => assignPage(c, false);
+
+/** POST /admin/subjects/assign-apply?days=3650&cursor=&limit=3. The same pages and reply as the preview, and links shows the links that were made. */
+export async function assignApply(c) {
+  if (!autoOn(c.env)) throw conflict("Linking is off. Set SUBJECTS and SUBJECTS_AUTO to on first.", "subjects_off");
+  const counters = createCounters(c.env.DB, c.now);
+  try {
+    return await assignPage(c, true, counters);
+  } finally {
+    c.ctx.waitUntil(counters.flush());
+  }
+}
+
+async function assignPage({ env, url, now, memoryIds }, apply, counters) {
+  const days = intParam(url, "days", { min: 1, max: 3650, fallback: 7 });
   // A larger limit is cut to a page the request can afford, so a caller that asks for 50 gets PAGE_MAX and a cursor.
   const limit = Math.min(intParam(url, "limit", { min: 1, max: 1000, fallback: PAGE_DEFAULT }), PAGE_MAX);
   const raw = url.searchParams.get("cursor");
@@ -47,10 +65,17 @@ export async function assignPreview({ env, url, now, memoryIds }) {
       // The memory is in the index already, so it is its own nearest neighbour. assignMemory leaves it out.
       const found = await findNeighbours(env, { name: m.name, description: m.description, body: m.body, content: [m.description, m.body].join("\n") }, now, 10, m.project ?? "");
       const neighbours = await withoutCards(env, found.filter((n) => n.id !== m.id));
-      const result = await assignMemory(env, { id: m.id, content: [m.description, m.body].filter(Boolean).join("\n"), name: m.name ?? "", neighbours, origin: "capture", now, dry: true });
-      entry.links = result.links.map((l) => ({ slug: l.slug, confidence: l.confidence, how: l.how }));
-      entry.ambiguous = result.ambiguous;
-      entry.skipped = result.skipped;
+      const content = [m.description, m.body].filter(Boolean).join("\n");
+      if (apply) {
+        // The admin is the writer, so a private subject may be linked, the same as a memory the admin saves now.
+        const made = await afterSubjects(env, { id: m.id, content, name: m.name ?? "", neighbours, origin: "capture", actor: { kind: "admin", id: "admin" }, now, counters });
+        entry.links = made.map((l) => ({ slug: l.slug, confidence: l.confidence, how: l.how }));
+      } else {
+        const result = await assignMemory(env, { id: m.id, content, name: m.name ?? "", neighbours, origin: "capture", now, dry: true });
+        entry.links = result.links.map((l) => ({ slug: l.slug, confidence: l.confidence, how: l.how }));
+        entry.ambiguous = result.ambiguous;
+        entry.skipped = result.skipped;
+      }
     } catch {
       entry.skipped = "error";
     }

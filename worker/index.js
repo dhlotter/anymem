@@ -16,7 +16,7 @@ import { clusterPreview } from "./subjects/cluster-routes.js";
 import { createDevice, listDevices, revokeDevice, setDevicePrivate } from "./devices.js";
 import { HttpError, errorResponse, json, notFound } from "./http.js";
 import { append, forget, getEntry, getLinks, history, link, listEntries, restore, setStatus, undo, unlink, update } from "./memory/routes.js";
-import { assignPreview } from "./subjects/assign-routes.js";
+import { assignApply, assignPreview } from "./subjects/assign-routes.js";
 import { createSubject, getSubject, listSubjects, updateSubject } from "./subjects/routes.js";
 import { acceptSubject, dismissSubject } from "./subjects/proposal-routes.js";
 import { harnessRoute, importRoute, questionsRoute, reindexRoute } from "./admin/routes.js";
@@ -65,6 +65,7 @@ const ROUTES = [
   { method: "GET", path: "/subject", browser: true, handler: getSubject },
   { method: "GET", path: "/recall", browser: true, model: true, handler: getRecall },
   { method: "GET", path: "/admin/subjects/assign-preview", admin: true, handler: assignPreview },
+  { method: "POST", path: "/admin/subjects/assign-apply", admin: true, writes: true, handler: assignApply },
   { method: "POST", path: "/admin/reindex", admin: true, handler: reindexRoute },
   { method: "POST", path: "/admin/questions", admin: true, handler: questionsRoute },
   { method: "POST", path: "/admin/harness", admin: true, handler: harnessRoute },

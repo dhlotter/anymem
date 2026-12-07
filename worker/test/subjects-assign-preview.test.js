@@ -173,7 +173,7 @@ test("the snippet is cut to 160 characters on one line", async () => {
 
 test("a bad cursor, days or limit is a 400", async () => {
   const { app } = await world();
-  for (const q of ["cursor=nonsense", "cursor=1;DROP", "days=0", "days=400", "days=x", "limit=0", "limit=-1"]) {
+  for (const q of ["cursor=nonsense", "cursor=1;DROP", "days=0", "days=4000", "days=x", "limit=0", "limit=-1"]) {
     assert.equal((await app.call(`${PATH}?${q}`)).status, 400, q);
   }
 });
@@ -185,4 +185,61 @@ test("the request is audited like any other admin call, and no system row comes 
   const rows = (await app.call(`/audit?route=${encodeURIComponent(PATH)}`)).json.entries;
   assert.equal(rows.length, 1);
   assert.equal(rows[0].actor_kind, "admin");
+});
+
+// ---------------------------------------------------------------- POST /admin/subjects/assign-apply: the backfill
+
+const APPLY = "/admin/subjects/assign-apply";
+const ON = { SUBJECTS: "on", SUBJECTS_AUTO: "on" };
+const linksFrom = async (app, id) => (await app.env.DB.prepare("SELECT target_id, made_by FROM links WHERE source_id = ? AND link_type = 'about'").bind(id).all()).results.map((r) => ({ ...r }));
+
+test("assign-apply links old memories to the subject they name, once, with an audit row from the system", async () => {
+  const { app, pip } = await world(ON);
+  const old = await mem(app, "---\nname: pip-chewed-the-sofa\ndescription: The sofa lost a corner\n---\nPip chewed the sofa while we were out", { ageDays: 300 });
+  const quiet = await mem(app, distinct(1), { ageDays: 300 });
+  const res = await app.call(`${APPLY}?days=3650`, { method: "POST" });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  const byId = Object.fromEntries(res.json.memories.map((m) => [m.id, m]));
+  assert.deepEqual(byId[old].links, [{ slug: "pip", confidence: 1, how: "alias" }]);
+  assert.deepEqual(byId[quiet].links, []);
+  assert.deepEqual(await linksFrom(app, old), [{ target_id: pip, made_by: "system" }]);
+  assert.deepEqual((await app.env.DB.prepare("SELECT route FROM audit WHERE actor_kind = 'system'").all()).results.map((r) => r.route), ["assign.link"]);
+  const again = await app.call(`${APPLY}?days=3650`, { method: "POST" });
+  assert.deepEqual(again.json.memories.flatMap((m) => m.links), [], "a second run adds nothing");
+  assert.equal((await linksFrom(app, old)).length, 1);
+});
+
+test("assign-apply is refused while linking is off, and is for the admin only", async () => {
+  const { app } = await world();
+  const off = await app.call(APPLY, { method: "POST" });
+  assert.deepEqual([off.status, off.json.code], [409, "subjects_off"]);
+  const on = (await world(ON)).app;
+  const d = await device(on, { allowPrivate: true });
+  assert.equal((await on.call(APPLY, { method: "POST", token: d.token })).status, 403);
+});
+
+test("assign-apply never links a memory a person said no to", async () => {
+  const { app, pip } = await world(ON);
+  const id = await mem(app, "---\nname: pip-chewed-the-sofa\ndescription: The sofa lost a corner\n---\nPip chewed the sofa while we were out");
+  await app.env.DB.prepare("INSERT INTO link_rejections (source_id, target_id, link_type, created_at) VALUES (?, ?, 'about', 1)").bind(id, pip).run();
+  await app.call(APPLY, { method: "POST" });
+  assert.deepEqual(await linksFrom(app, id), []);
+});
+
+test("an assign-apply page of the most memories, each one linked, stays under 50 subrequests", async () => {
+  const { app } = await world(ON);
+  // Pip in the name links at 1.0, a mention only in the body would need corroboration.
+  for (let i = 0; i < 5; i++) await mem(app, `---\nname: pip-note-${i}\ndescription: about Pip\n---\n${THIRTY_WORDS.slice(i).join(" ")} Pip`);
+  const real = { DB: app.env.DB, AI: app.env.AI, VECTORIZE: app.env.VECTORIZE };
+  let calls = 0;
+  const count = (fn) => (...a) => (calls++, fn(...a));
+  const wrap = (st) => ({ inner: st, bind: (...a) => wrap(st.bind(...a)), first: count((c) => st.first(c)), all: count(() => st.all()), run: count(() => st.run()), raw: count(() => st.raw()) });
+  app.env.DB = { prepare: (sql) => wrap(real.DB.prepare(sql)), batch: count((list) => real.DB.batch(list.map((s) => s.inner ?? s))), exec: (sql) => real.DB.exec(sql) };
+  app.env.AI = { run: count((...a) => real.AI.run(...a)) };
+  app.env.VECTORIZE = { query: count((...a) => real.VECTORIZE.query(...a)), upsert: count((...a) => real.VECTORIZE.upsert(...a)), getByIds: count((...a) => real.VECTORIZE.getByIds(...a)) };
+  const res = await app.call(`${APPLY}?limit=50`, { method: "POST" });
+  app.env.DB = real.DB;
+  assert.equal(res.json.memories.length, 4);
+  assert.ok(res.json.memories.every((m) => m.links.length === 1), JSON.stringify(res.json.memories.map((m) => m.links)));
+  assert.ok(calls < 50, `subrequests ${calls}`);
 });

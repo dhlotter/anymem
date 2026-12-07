@@ -53,10 +53,11 @@ const confText = (c) => (Number.isInteger(c) ? c.toFixed(1) : String(c));
  * @param {{DB: any}} env
  * @param {{id: string, content: string, neighbours?: {id: string, similarity: number}[], hint?: {name: string, kind: string}, actor?: {kind: string, id: string}, origin?: string, now: () => number, counters: {bump: (name: string, n?: number) => void}, propose?: Function}} f
  * propose replaces the proposal step, for tests.
- * @returns {Promise<void>}
+ * @returns {Promise<{subject_id: string, slug: string, confidence: number, how: string}[]>} the links made, empty when none were or the step is off
  */
 export async function afterSubjects(env, { id, content, name, neighbours = [], hint, actor, origin, now, counters, propose }) {
-  if (!autoOn(env)) return;
+  const made = [];
+  if (!autoOn(env)) return made;
   try {
     const found = await assignMemory(env, { id, content, name, neighbours, origin, actor });
     // The links and their audit rows go in one batch, so a failure leaves neither, and a link that was not made leaves no row.
@@ -77,7 +78,7 @@ export async function afterSubjects(env, { id, content, name, neighbours = [], h
       const done = await env.DB.batch(statements);
       // A link that was decided but not made lost a race (the card went, a person said no, a private link appeared), so it counts as failed.
       for (let i = 0; i < found.links.length; i++) {
-        if (done[i * 2].meta.changes > 0) assigned++;
+        if (done[i * 2].meta.changes > 0) (assigned++, made.push(found.links[i]));
         else counters.bump("subjects.failed");
       }
       if (assigned) counters.bump("subjects.assigned", assigned);
@@ -95,4 +96,5 @@ export async function afterSubjects(env, { id, content, name, neighbours = [], h
     counters.bump("subjects.failed");
     console.error("subject assignment failed");
   }
+  return made;
 }
