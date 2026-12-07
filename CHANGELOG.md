@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.4.0] 2026-12-07
+
+Subjects do more of the work: they group by themselves, old memories join them, and a card reads as a note about the subject. The Worker, the hooks and the scripts change. Migration 0008 rebuilds the subjects table, and a rerun of `setup.py` applies it. The plugin version moves, so Codex needs the hooks approved again.
+
+1. **No first word groups.** The nightly clustering no longer groups memories by the first word of their name. On the author's store that signal filled all 25 proposal slots with words such as answer, read, push and state, which stopped every other proposal. Groups come from a shared tag or project only.
+2. **A product kind.** A subject can be a product, an app or service you build or sell, with the fields `what`, `status`, `repo` and `url`. The extractor may hint one. Migration 0008 adds it to the table's list of kinds.
+3. **A kind can change.** `POST /subject/update` takes `kind`, and `subject.py kind SLUG KIND` sends it. The card's description and tag follow. A field the new kind lacks is refused unless the same request removes it, and removing any field is allowed whatever the kind.
+4. **Named things without a click.** With the new Worker setting `SUBJECTS_AUTO_ACCEPT` on (default off), a hint for a person, pet, asset, product or project that reaches its mention count becomes an active subject at once. Topics, areas and nightly groups still wait. Accept by click and by the system share one function. `GET /stats` reports `subjects_auto_accept` and doctor says "accepts named things".
+5. **Old memories join.** `POST /admin/subjects/assign-apply` (admin token) links memories saved before their subject existed, page by page, through the same step a new write runs. `scripts/subjects-replay.mjs --apply` walks it. The preview and the apply route reach back up to 3650 days.
+6. **The brief is a note.** Up to 20 lines and 1800 characters under What it is, Now, Decisions, Watch out for and History, from the newest 24 members and the first 6, with a newer memory winning over an older one. The checks on each line are the same. `BRIEF_MODEL` picks another model for briefs only.
+7. **Where the notes live.** Every kind takes a `notes_at` field, a path or a link to fuller notes, shown as a `Notes:` line on top of a built brief.
+8. **Fixed.** A built brief linked at most 20 of the memories it cited. Forgetting a cited memory past that cut did not blank the brief. Every cited memory is linked now.
+
 ## [2.3.1] 2026-11-21
 
 Fixes from a review of the live store, the logs and the code. The Worker and the hooks both change.

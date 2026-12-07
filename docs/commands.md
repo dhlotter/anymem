@@ -104,14 +104,15 @@ subject.py accept SLUG
 subject.py dismiss SLUG
 ```
 
-A subject is a thing memories are about. Its card is an ordinary memory that holds a short brief, plus a row with a kind, a status, a scope, fields and aliases. The Worker writes the card, so there is no script that writes one by hand. A memory is a member of a subject when a link of type `about` runs from the memory to the card (`link.py MEMORY CARD_ID about`). The kinds are `person`, `pet`, `asset`, `project`, `area` and `topic`.
+A subject is a thing memories are about. Its card is an ordinary memory that holds a short brief, plus a row with a kind, a status, a scope, fields and aliases. The Worker writes the card, so there is no script that writes one by hand. A memory is a member of a subject when a link of type `about` runs from the memory to the card (`link.py MEMORY CARD_ID about`). The kinds are `person`, `pet`, `asset`, `product`, `project`, `area` and `topic`.
 
 | Action | Meaning |
 |---|---|
 | `list` | One line per subject: `slug  kind  status  scope  N members  name`. `--kind` and `--status` filter, and the status is `proposed`, `active`, `stale` or `retired`. `no subjects` when there are none. Retired subjects are listed too |
 | `show SLUG` | The slug, kind, status, scope and name, then the card id, the aliases, one `field: value` line per field, the brief, and the members (memory id and name), newest first |
 | `add KIND SLUG NAME` | Makes an active subject. The slug is 2 to 40 characters, lowercase letters and digits with single dashes. The name is up to 80 characters. The brief comes from `--brief`, or from `--brief-file`, where `-` reads standard input. Text between `<private>` tags is removed, and a brief that looks like it holds a secret is refused (exit 2) before anything is sent |
-| `set SLUG FIELD VALUE` | Sets one field. An empty VALUE removes it. The allowed fields depend on the kind (person: `relationship`, `known_as`, `work`, `contact`, `birthday`. pet: `name`, `species`, `breed`, `born`, `vet`, `status`, `health_note`. asset: `type`, `name`, `identifier`, `acquired`, `status`, `value_note`. project: `what`, `status`, `owner`, `repo`. area: `what`, `status`. topic: `what`). The Worker refuses any other field, and a value is up to 200 characters |
+| `set SLUG FIELD VALUE` | Sets one field. An empty VALUE removes it. The allowed fields depend on the kind (person: `relationship`, `known_as`, `work`, `contact`, `birthday`. pet: `name`, `species`, `breed`, `born`, `vet`, `status`, `health_note`. asset: `type`, `name`, `identifier`, `acquired`, `status`, `value_note`. product: `what`, `status`, `repo`, `url`. project: `what`, `status`, `owner`, `repo`. area: `what`, `status`. topic: `what`. Every kind: `notes_at`, where fuller notes live, shown as a Notes line on top of a built brief). The Worker refuses any other field, and a value is up to 200 characters |
+| `kind SLUG KIND` | Changes what kind of thing the subject is, such as `project` to `product`. The card's description and tag follow. A field the new kind does not have is refused, remove it first with `set SLUG FIELD ""` |
 | `alias SLUG NAME` | Adds another name the subject goes by, stored in lowercase |
 | `scope SLUG shared\|private` | A private subject, its card and the memories only about it are hidden from a device token whose device is set off with `devices.py allow-private`. Only the admin token or a browser login may change a scope |
 | `retire SLUG` | Marks the subject retired. Nothing is deleted |
