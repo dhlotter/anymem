@@ -216,8 +216,18 @@ export async function recall(env, params, now) {
 /** The display name of a card. The card's description is "<kind> card for <name>". */
 const nameOf = (row) => (row.description.startsWith(`${row.kind} card for `) ? row.description.slice(`${row.kind} card for `.length) : row.slug);
 
-/** The subject as recall shows it. brief is the text of the card memory. */
-const subjectOf = (row) => ({ id: row.id, slug: row.slug, name: nameOf(row), kind: row.kind, brief: row.body.trim(), fields: JSON.parse(row.fields) });
+/** Where the subject's fuller notes live, the notes_at field a person set, as a first line. Read at recall, so an edit shows at once, a pinned brief gets it too, and it is not part of the brief the model checks. */
+export function notesLine(fields) {
+  const f = fields?.notes_at;
+  const v = typeof f === "object" && f !== null ? f.value : f;
+  return typeof v === "string" && v.trim() ? `Notes: ${v.trim().replace(/\s+/g, " ")}\n\n` : "";
+}
+
+/** The subject as recall shows it. brief is the text of the card memory, after the notes line. */
+const subjectOf = (row) => {
+  const fields = JSON.parse(row.fields);
+  return { id: row.id, slug: row.slug, name: nameOf(row), kind: row.kind, brief: (notesLine(fields) + row.body.trim()).trim(), fields };
+};
 
 // A subject card as a row: the subject, its card memory, and for a device without allow_private only a shared subject.
 const CARD = "SELECT s.id, s.slug, s.kind, s.fields, m.description, m.body FROM subjects s JOIN memories m ON m.id = s.id WHERE m.deleted_at IS NULL";

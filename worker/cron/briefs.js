@@ -27,7 +27,7 @@
 // a link, so it has its own switch.
 import { auditStatement } from "../audit.js";
 import { createStore } from "../memory/store.js";
-import { buildBrief, checkBrief, MAX_IDS, MAX_LINES, memberHash, NEWEST_MEMBERS, OLDEST_MEMBERS, renderBrief, withBrief } from "../subjects/brief.js";
+import { BRIEF_FORMAT, buildBrief, checkBrief, MAX_IDS, MAX_LINES, memberHash, NEWEST_MEMBERS, OLDEST_MEMBERS, renderBrief, withBrief } from "../subjects/brief.js";
 import { briefsOn } from "../subjects/auto.js";
 import { auditRow, CLEAR_COST, CLEARED, clearIneligible } from "../subjects/clear.js";
 
@@ -84,7 +84,7 @@ const parse = (text, fallback) => {
 
 // A brief reads a subject's newest members, which say where it stands, and its first ones, which usually say what it is. The two
 // row numbers below pick both, the same way here and in the step's hash query, so a change to either set makes a rebuild.
-const NEWEST = "ROW_NUMBER() OVER (PARTITION BY l.target_id ORDER BY m.updated_at DESC, m.id DESC)";
+const NEWEST = "ROW_NUMBER() OVER (PARTITION BY l.target_id ORDER BY m.created_at DESC, m.id DESC)";
 const OLDEST = "ROW_NUMBER() OVER (PARTITION BY l.target_id ORDER BY m.created_at, m.id)";
 const PICKED = `newest <= ${NEWEST_MEMBERS} OR oldest <= ${OLDEST_MEMBERS}`;
 
@@ -93,16 +93,12 @@ export const membersSql = (scope) =>
   `SELECT id, name, description, body, created_at, updated_at FROM (
      SELECT m.id, m.name, m.description, m.body, m.created_at, m.updated_at, ${NEWEST} AS newest, ${OLDEST} AS oldest FROM links l JOIN memories m ON m.id = l.source_id
      WHERE l.target_id = ? AND l.link_type = 'about' AND ${MEMBER_LIVE}${scope === "private" ? "" : ` AND NOT ${IN_PRIVATE}`}
-   ) WHERE ${PICKED} ORDER BY updated_at DESC, id DESC`;
+   ) WHERE ${PICKED} ORDER BY created_at DESC, id DESC`;
 
 export const textOf = (m) => [m.name, m.description, m.body].filter(Boolean).join("\n");
 
-/** Where the subject's fuller notes live, the notes_at field a person set, as the brief's first line. Empty when it is not set. */
-export function notesLine(fields) {
-  const f = fields?.notes_at;
-  const v = typeof f === "object" && f !== null ? f.value : f;
-  return typeof v === "string" && v.trim() ? `Notes: ${v.trim().replace(/\s+/g, " ")}\n\n` : "";
-}
+/** What decides a rebuild besides the members: the brief's format and the subject's kind, which the prompt names. */
+const hashOf = (subject, members) => memberHash(members, `${BRIEF_FORMAT}|${subject.kind}`);
 
 /**
  * Build one subject's brief and save it, or mark it stale. The card, its links, the subject row and the audit row are saved in one
@@ -137,10 +133,11 @@ async function buildOne(env, { now, store }, subject, shown) {
     .all();
   const fresh = results.map((m) => ({ ...m, text: textOf(m) }));
   const checked = checkBrief(answer.lines, fresh);
+  const lines = answer.lines;
   // Every cited memory gets its derived_from link, never a cut list: forgetting a cited memory blanks the brief through that link.
-  const cited = [...new Set(answer.lines.flatMap((l) => l.ids))].slice(0, MAX_LINES * MAX_IDS);
+  const cited = [...new Set(lines.flatMap((l) => l.ids))].slice(0, MAX_LINES * MAX_IDS);
   // A card that was edited by hand may have lost its frontmatter, and then there is nowhere to put a brief.
-  const content = checked.ok ? withBrief(subject.content, notesLine(subject.fields) + renderBrief(answer.lines)) : null;
+  const content = checked.ok ? withBrief(subject.content, renderBrief(lines)) : null;
   const failure = checked.ok ? (content === null ? "bad_card" : null) : checked.check;
   if (failure) {
     await env.DB.batch([
@@ -149,7 +146,7 @@ async function buildOne(env, { now, store }, subject, shown) {
     ]);
     return "stale";
   }
-  const hash = await memberHash(shown);
+  const hash = await hashOf(subject, shown);
   const at = now();
   try {
     await store.update({
@@ -164,7 +161,7 @@ async function buildOne(env, { now, store }, subject, shown) {
           .prepare("INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence) SELECT ?, id, 'derived_from', ?, 'system', NULL FROM memories WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))")
           .bind(card, at, JSON.stringify(cited)),
         env.DB.prepare("UPDATE subjects SET stale_reason = '', built_at = ?, member_hash = ?, updated_at = CASE WHEN status <> 'active' THEN ? ELSE updated_at END, status = 'active' WHERE id = ? AND status IN ('active', 'stale')").bind(at, hash, at, card),
-        auditStatement(env.DB, auditRow(now, { route: "brief.build", ok: true, how: `model.lines:${answer.lines.length}`, ids: [card, ...cited], started })),
+        auditStatement(env.DB, auditRow(now, { route: "brief.build", ok: true, how: `model.lines:${lines.length}`, ids: [card, ...cited], started })),
       ],
     });
   } catch (err) {
@@ -207,7 +204,7 @@ export async function briefsStep(env, { now, budget }) {
   const share = Math.max(0, budget.left() - MERGE_NEEDS);
   const has = (n) => budget.has(n) && budget.spent - startedAt + n <= share;
   if (!has(READ_COST + BUILD_COST)) return { ...out, skipped: "budget" };
-  // One batch reads the subjects, how many live members each has, and the newest members of each with their change times.
+  // One batch reads the subjects, how many live members each has, and the members each brief reads (newest and first) with their change times.
   const [subjectRows, countRows, memberRows] = (
     await env.DB.batch([
       env.DB.prepare(
@@ -241,7 +238,7 @@ export async function briefsStep(env, { now, budget }) {
       continue;
     }
     const members = newest.get(row.id) ?? [];
-    const hash = await memberHash(members);
+    const hash = await hashOf(row, members);
     // The 60 days run from the last status change (accepting a proposal sets updated_at), not from when the subject was first made.
     if (RETIRABLE_KINDS.has(row.kind) && (live.get(row.id) ?? 0) < RETIRE_BELOW && now() - Math.max(row.created_at, row.updated_at) > RETIRE_AFTER_MS) {
       if (out.retired < MAX_RETIRES && has(RETIRE_COST + BUILD_COST)) {

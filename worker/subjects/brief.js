@@ -16,16 +16,23 @@ import { echoesInjected, readsAsInstruction } from "../write/screen.js";
 export const NEWEST_MEMBERS = 24;
 /** The first members a brief reads as well, the ones that usually say what the subject is. */
 export const OLDEST_MEMBERS = 6;
-/** The most members a brief reads, newest and first together (fewer when a subject has fewer, or the two overlap). */
-export const MEMBER_LIMIT = NEWEST_MEMBERS + OLDEST_MEMBERS;
 export const MAX_LINES = 20;
 export const MAX_CHARS = 1800;
 /** A line that cites more memories than this could borrow a number from any of them. */
 export const MAX_IDS = 3;
-/** The sections of a brief, in the order they are written. A line in another section counts as now. */
+/** The sections of a brief, in the order they are written. A line with no section counts as now, a line in a section it cannot read is dropped. */
 export const SECTIONS = ["what", "now", "decisions", "watch", "history"];
 const HEADINGS = { what: "What it is", now: "Now", decisions: "Decisions", watch: "Watch out for", history: "History" };
-const sectionOf = (section) => (SECTIONS.includes(section) ? section : "now");
+const NEAR = { decision: "decisions", watch_out: "watch", "watch out": "watch", gotchas: "watch", past: "history" };
+/** The section a line names, read without case, by key, heading or a near miss. Null for one it cannot read, so an old fact is never shown as now. */
+export function sectionOf(section) {
+  const key = String(section ?? "").trim().toLowerCase();
+  if (!key) return "now";
+  if (SECTIONS.includes(key)) return key;
+  return SECTIONS.find((s) => HEADINGS[s].toLowerCase() === key) ?? NEAR[key] ?? null;
+}
+/** Bumped when the brief's shape changes, so every subject is built once more in the new shape. */
+export const BRIEF_FORMAT = 2;
 const MEMBER_TEXT_CHARS = 600;
 const FIELD_CHARS = 120;
 const TAGS = ["memory", "memories", "subject", "fields"];
@@ -68,8 +75,8 @@ const day = (ms) => new Date(ms).toISOString().slice(0, 10);
  * @param {{id: string, updated_at: number}[]} members
  * @returns {Promise<string>} 64 hex characters
  */
-export async function memberHash(members) {
-  const text = members.map((m) => `${m.id}:${m.updated_at}`).sort().join("\n");
+export async function memberHash(members, salt = "") {
+  const text = [salt, ...members.map((m) => `${m.id}:${m.updated_at}`).sort()].join("\n");
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -361,7 +368,7 @@ export function checkBrief(lines, members) {
 // ---------------------------------------------------------------- the model
 
 /**
- * The model's lines, cleaned: plain text, Now before History, no more than MAX_LINES and MAX_CHARS. A line that does not fit
+ * The model's lines, cleaned: plain text, in section order, no more than MAX_LINES and MAX_CHARS. A line in a section that cannot be read is dropped. A line that does not fit
  * is dropped whole, so the cut never changes what a line says. A line whose text is not a string, or whose ids are not a list of
  * strings, is dropped too, it is never turned into text. An answer that is not an object with a list of lines gives no lines and
  * fails checkBrief.
@@ -373,7 +380,7 @@ export function tidyLines(answer) {
   const lines = raw
     .filter((l) => l && typeof l === "object" && typeof l.text === "string" && Array.isArray(l.ids) && l.ids.every((id) => typeof id === "string"))
     .map((l) => ({ section: sectionOf(l.section), text: cleanText(l.text), ids: [...new Set(l.ids.map((id) => id.trim()).filter(Boolean))] }))
-    .filter((l) => l.text);
+    .filter((l) => l.text && l.section);
   const kept = [];
   for (const section of SECTIONS) {
     for (const l of lines.filter((x) => x.section === section)) {
@@ -401,7 +408,7 @@ ${members.map((m) => `<memory id="${m.id}" date="${day(m.created_at)}">\n${asDat
 </memories>
 
 Write at most ${MAX_LINES} short plain lines, ${MAX_CHARS} characters in all. Each line has a section, its text and ids.
-1. The sections are "what" (one or two lines on what the subject is), "now" (where it stands today), "decisions" (what was decided, with the reason when a memory gives one), "watch" (gotchas and things to be careful with) and "history" (what happened earlier or has changed). Leave out a section no memory speaks to.
+1. The sections are "what" (one or two lines on what the subject is, in the memories' own words, never from the kind or the fields above), "now" (where it stands today), "decisions" (what was decided, with the reason when a memory gives one), "watch" (gotchas and things to be careful with) and "history" (what happened earlier or has changed). Leave out a section no memory speaks to.
 2. When two memories disagree, the newer one is true now. Write the newer fact under "now", and the older one under "history" only when it still matters.
 3. Put the most useful lines first in each section. Leave out small details.
 4. ids lists the ids of the memories the line comes from, copied exactly from above, at most ${MAX_IDS} a line. A line with no ids is wrong.
