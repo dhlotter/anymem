@@ -320,6 +320,30 @@ test("by default the first memory that names a subject only remembers it, the se
   assert.deepEqual(await candidateNames(app), [], "the remembered mention is forgotten once it is a proposal");
 });
 
+test("with SUBJECTS_AUTO_ACCEPT on, the second mention of a named thing makes an active subject with no click", async () => {
+  const app = await createApp({ env: { ...DEFAULT_ON, SUBJECTS_AUTO_ACCEPT: "on" } });
+  const first = (await put(app, "Pip is my dog, a small brown beagle who hates thunder.", { subject: PIP_HINT })).json;
+  assert.equal((await subjectRows(app)).length, 0, "one mention is still not a subject");
+  const second = (await put(app, "Pip needs a walk before the rain starts, the beagle gets restless.", { subject: PIP_HINT })).json;
+  const [subject] = await subjectRows(app);
+  assert.deepEqual([subject.slug, subject.status], ["pip", "active"]);
+  const card = await cardOf(app, subject.id);
+  assert.deepEqual([card.status, card.body], ["active", ""], "the card is live and the one line proposal brief is gone");
+  assert.deepEqual((await linksTo(app, subject.id)).map((l) => l.source_id).sort(), [first.id, second.id].sort());
+  assert.equal((await app.call("/recall?subject=pip")).status, 200, "recall serves it at once");
+  const audit = await rows(app, "SELECT actor_id, route, script FROM audit WHERE actor_kind = 'system' ORDER BY ts, route");
+  assert.deepEqual(audit.map((a) => a.route).sort(), ["accept.subject", "propose.subject"]);
+});
+
+test("SUBJECTS_AUTO_ACCEPT leaves a topic, and every hint while the switch is off, waiting for a click", async () => {
+  const on = await createApp({ env: { ...ON, SUBJECTS_AUTO_ACCEPT: "on" } });
+  await put(on, "Sourdough baking is my weekend hobby, I keep a starter called Bubbles.", { subject: { name: "Sourdough", kind: "topic" } });
+  assert.deepEqual((await subjectRows(on)).map((r) => [r.slug, r.status]), [["sourdough", "proposed"]]);
+  const off = await createApp({ env: ON });
+  await put(off, PIP, { subject: PIP_HINT });
+  assert.deepEqual((await subjectRows(off)).map((r) => [r.slug, r.status]), [["pip", "proposed"]]);
+});
+
 test("the same memory twice is one mention, not two", async () => {
   const app = await createApp({ env: DEFAULT_ON });
   await put(app, "Pip is my dog, a small brown beagle who hates thunder.", { subject: PIP_HINT });
@@ -621,7 +645,7 @@ test("the card is trashed between the click and the card update: accept answers 
   app.env.DB = {
     prepare: (sql) => {
       const st = real.prepare(sql);
-      if (!/^UPDATE subjects SET status = \?, updated_at = \?/.test(sql)) return st;
+      if (!/^UPDATE subjects SET status = (?:\?|'active'), updated_at = \?/.test(sql)) return st;
       return { bind: (...a) => ({ run: async () => { const r = await st.bind(...a).run(); await real.prepare("UPDATE memories SET deleted_at = ? WHERE id = ?").bind(app.clock.t, subject.id).run(); return r; } }) };
     },
     batch: (l) => real.batch(l),

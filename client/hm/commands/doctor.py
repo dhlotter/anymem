@@ -349,7 +349,9 @@ def _auto_text(s: config.Settings) -> str:
         return ", auto set but SUBJECTS is off, so it does nothing"
     # Writing briefs has its own third switch. An older Worker does not report it, and then the line says nothing about briefs.
     briefs = stats.get("subjects_briefs")
-    return ", auto on" + (", briefs on" if briefs is True else ", briefs off" if briefs is False else "")
+    # Accepting named things without a click is a fourth switch, named only when it is on.
+    accept = ", accepts named things" if stats.get("subjects_auto_accept") is True else ""
+    return ", auto on" + accept + (", briefs on" if briefs is True else ", briefs off" if briefs is False else "")
 
 
 def _subjects_check(s: config.Settings) -> Optional[Check]:

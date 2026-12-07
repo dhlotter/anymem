@@ -4,10 +4,12 @@
 import { recordAudit } from "../audit.js";
 import { parseMemory } from "../memory/parse.js";
 import { createStore } from "../memory/store.js";
+import { indexMemories } from "../search/indexer.js";
 import { readsAsInstruction, screenExplicit } from "../write/screen.js";
-import { autoOn } from "./auto.js";
+import { autoAcceptOn, autoOn } from "./auto.js";
 import { cleanHint, HINT_ORIGINS, isGeneric, mentions, plainName, slugOf } from "./hint.js";
-import { checkName, KINDS, PROPOSED_BRIEF } from "./store.js";
+import { DROP_PRIVATE_EVIDENCE_SQL } from "./private.js";
+import { checkName, createSubjectStore, KINDS, PROPOSED_BRIEF } from "./store.js";
 
 export { PROPOSED_BRIEF, slugOf };
 
@@ -32,8 +34,11 @@ export function hintMentions(env) {
 }
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** What the audit row says for each step that proposes. */
-const STEPS = { propose: { route: "propose.subject", how: "hint" }, cluster: { route: "cluster.propose", how: "cluster" } };
+/** What the audit row says for each step that proposes, and for the system accepting a named thing by itself. */
+const STEPS = { propose: { route: "propose.subject", how: "hint" }, cluster: { route: "cluster.propose", how: "cluster" }, accept: { route: "accept.subject", how: "auto" } };
+
+/** The kinds a hint may turn into an active subject with no click, when SUBJECTS_AUTO_ACCEPT is on. Each names one thing, so a wrong one is rare and easy to retire. */
+export const AUTO_ACCEPT_KINDS = ["person", "pet", "asset", "product", "project"];
 
 // The same card text as createSubjectStore, written here so this module does not reach into the store's private helpers. A test keeps the two equal.
 const cardContent = ({ slug, kind, name, brief }) => `---\nname: ${slug}\ndescription: ${kind} card for ${name}\nmetadata:\n  type: project\n---\n\n${brief}`;
@@ -160,6 +165,41 @@ export async function createProposed(env, { name, kind, evidence, now, madeBy = 
   }
 }
 
+/**
+ * Make a proposed subject active: the evidence links of a memory that has a private link since go first, the guarded UPDATE decides, the
+ * card turns active and the one line proposal brief goes. The person's Accept click and the automatic accept both run this. Returns the
+ * subject, or null when it was not waiting (a double click, or another caller won). Throws when the card cannot be made active, after
+ * putting the subject back to proposed.
+ * @param {{DB: any}} env
+ * @param {string} id the card id
+ * @param {() => number} now
+ * @param {(p: Promise<any>) => void} [later] runs the reindex of the card in the background, the request's waitUntil. Without it the reindex is awaited.
+ */
+export async function acceptProposed(env, id, now, later) {
+  const subjects = createSubjectStore(env.DB, now);
+  const before = await subjects.get(id);
+  if (!before) return null;
+  // The statement only touches a card that is still proposed, while no closed device can see it.
+  await env.DB.prepare(`${DROP_PRIVATE_EVIDENCE_SQL} AND EXISTS (SELECT 1 FROM subjects WHERE id = ? AND status = 'proposed')`).bind(id, id).run();
+  const claim = await env.DB.prepare("UPDATE subjects SET status = 'active', updated_at = ? WHERE id = ? AND status = 'proposed'").bind(now(), id).run();
+  if (claim.meta.changes === 0) return null;
+  try {
+    await createStore(env.DB, now).setStatus(id, "active");
+    // The one line the system wrote is not a brief, so it goes. A brief the person already edited stays.
+    if (before.brief.trim() === PROPOSED_BRIEF) {
+      await subjects.update(id, { brief: "" });
+      const job = indexMemories(env, [id], now).catch(() => console.error("indexing failed"));
+      if (later) later(job);
+      else await job;
+    }
+  } catch (err) {
+    await env.DB.prepare("UPDATE subjects SET status = 'proposed' WHERE id = ? AND status = 'active'").bind(id).run().catch(() => {});
+    await createStore(env.DB, now).setStatus(id, "pending").catch(() => {});
+    throw err;
+  }
+  return subjects.get(id);
+}
+
 const wordsOf = (slug) => new Set(String(slug).split("-").filter(Boolean));
 const isSubset = (small, big) => small.size > 0 && [...small].every((w) => big.has(w));
 
@@ -246,11 +286,21 @@ export async function proposeFromHint(env, { memoryId, hint, now }) {
       return { ok: false, reason: "waiting" };
     }
     const made = await createProposed(env, { name: clean.name, kind: clean.kind, evidence: [...earlier, memoryId].map((id) => ({ id, confidence: 1 })), now });
-    if (made.ok) {
-      delete candidates[slug];
-      await writeCandidates(env.DB, candidates).catch(() => {});
+    if (!made.ok) return { ok: false, reason: made.reason };
+    delete candidates[slug];
+    await writeCandidates(env.DB, candidates).catch(() => {});
+    // A named thing that enough memories name is a subject now, when the person turned that on. A failed accept leaves the proposal waiting for a click.
+    if (autoAcceptOn(env) && AUTO_ACCEPT_KINDS.includes(clean.kind)) {
+      try {
+        if (await acceptProposed(env, made.id, clock)) {
+          await audit(env.DB, { step: "accept", conf: 1, now: clock, status: 200, ids: [made.id] });
+          return { ok: true, accepted: made.slug };
+        }
+      } catch {
+        console.error("accepting a subject failed");
+      }
     }
-    return made.ok ? { ok: true } : { ok: false, reason: made.reason };
+    return { ok: true };
   } catch {
     return { ok: false, reason: "failed" };
   }
