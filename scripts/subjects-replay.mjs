@@ -45,7 +45,7 @@ export function sampleOf(items, n, random = Math.random) {
 export const sampleLine = (l) => [l.name, l.snippet, l.slug, l.confidence, l.how].map((v) => String(v ?? "").replace(/[\t\r\n]+/g, " ")).join("\t");
 
 /**
- * @param {{url: string, headers: Record<string, string>, days?: number, apply?: boolean, fetchFn?: typeof fetch, random?: () => number, out?: (line: string) => void}} args
+ * @param {{url: string, headers: Record<string, string>, days?: number, apply?: boolean, cursor?: string, start?: number, before?: number, fetchFn?: typeof fetch, random?: () => number, out?: (line: string) => void}} args
  * @returns {Promise<{seen: number, linking: number, links: number, ambiguous: number, failed: number, sample: string[]}>}
  */
 export async function run({ url, headers, days = 7, apply = false, cursor: from = "", fetchFn = fetch, random = Math.random, out = console.log, start = Date.now(), before }) {
@@ -57,7 +57,7 @@ export async function run({ url, headers, days = 7, apply = false, cursor: from 
   const wouldLink = [];
   let cursor = from;
   let pages = 0;
-  const resume = () => `Resume with --days ${days} --before ${start} --cursor ${cursor}`;
+  const resume = () => `Resume with${apply ? " --apply" : ""} --days ${days} --before ${start} --cursor ${cursor}`;
   do {
     let r;
     try {
@@ -96,7 +96,7 @@ function parseArgs(args) {
       if (a === "--sample") opts.sample = v;
       else if (a === "--cursor") opts.cursor = v;
       else if (a === "--before") {
-        if (!/^\d{1,16}$/.test(v)) throw new Error("--before must be the start time a stopped walk printed.");
+        if (!/^\d{1,16}$/.test(v) || Number(v) < 1 || Number(v) > Number.MAX_SAFE_INTEGER) throw new Error("--before must be the start time a stopped walk printed.");
         opts.before = Number(v);
       }
       else {

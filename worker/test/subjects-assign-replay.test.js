@@ -121,7 +121,7 @@ test("the command line reads the environment, writes the sample file, and refuse
 test("a walk that stops after a page says how to resume it with the same start and the cursor", async () => {
   let n = 0;
   const fetchFn = async () => (n++ === 0 ? Response.json(pages(6)(0)) : Response.json({ error: "boom" }, { status: 500 }));
-  await assert.rejects(run({ url: "https://worker.test", headers: {}, apply: true, start: 777, fetchFn, out: () => {} }), /answered 500 boom\. Resume with --days 7 --before 777 --cursor 3/);
+  await assert.rejects(run({ url: "https://worker.test", headers: {}, apply: true, start: 777, fetchFn, out: () => {} }), /answered 500 boom\. Resume with --apply --days 7 --before 777 --cursor 3/);
 });
 
 test("--before is sent as the walk's start on every page", async () => {

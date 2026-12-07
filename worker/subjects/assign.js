@@ -151,7 +151,7 @@ export async function assignMemory(env, { id, content, name = "", neighbours = [
 
   // 4. Pairs that are already linked, and pairs a person said no to.
   const { results: known } = await env.DB.prepare(
-    "SELECT l.target_id AS target_id, s.scope AS scope FROM links l LEFT JOIN subjects s ON s.id = l.target_id WHERE l.source_id = ? AND l.link_type = 'about' UNION ALL SELECT target_id, 'rejected' FROM link_rejections WHERE source_id = ? AND link_type = 'about'",
+    "SELECT l.target_id AS target_id, s.scope AS scope, s.status AS status FROM links l LEFT JOIN subjects s ON s.id = l.target_id WHERE l.source_id = ? AND l.link_type = 'about' UNION ALL SELECT target_id, 'rejected', NULL FROM link_rejections WHERE source_id = ? AND link_type = 'about'",
   ).bind(id, id).all();
   const taken = new Set(known.map((k) => k.target_id));
   // A memory that belongs to a private subject, or is about to, stays private: a shared link would make every device able to read it,
@@ -162,9 +162,10 @@ export async function assignMemory(env, { id, content, name = "", neighbours = [
     .filter(([sid]) => !keepsPrivate || subjects.get(sid).scope === "private")
     .map(([sid, c]) => ({ subject_id: sid, slug: subjects.get(sid).slug, confidence: c.confidence, how: c.how }))
     .sort((a, b) => b.confidence - a.confidence || (a.slug < b.slug ? -1 : 1))
-    // MAX_LINKS is how many subjects a memory belongs to in all, so a second run never adds a fourth. Only links to a subject count, and
-    // when the memory turns private its shared links go, so then only its private links count.
-    .slice(0, Math.max(0, MAX_LINKS - known.filter((k) => (keepsPrivate ? k.scope === "private" : k.scope === "shared" || k.scope === "private")).length));
+    // MAX_LINKS is how many subjects the system puts a memory in, so a second run never adds a fourth. Only links to a subject in use
+    // count (a dismissed or waiting proposal does not), and when the memory turns private the system's shared links go, so then only
+    // its private links count.
+    .slice(0, Math.max(0, MAX_LINKS - known.filter((k) => (k.status === "active" || k.status === "stale") && (keepsPrivate ? k.scope === "private" : k.scope === "shared" || k.scope === "private")).length));
   out.private_ids = out.links.filter((l) => subjects.get(l.subject_id).scope === "private").map((l) => l.subject_id);
   const left = [...tied].filter((sid) => !taken.has(sid)).sort((a, b) => (subjects.get(a).slug < subjects.get(b).slug ? -1 : 1));
   out.ambiguous = left.map((sid) => subjects.get(sid).slug);

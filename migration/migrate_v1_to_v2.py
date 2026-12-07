@@ -417,7 +417,8 @@ def load_document(http: Http, doc: dict, say=print, page: int = PAGE) -> dict:
                 "questions": [q for e in part for q in questions_of.get(e["id"], [])],
                 "links": doc["links"] if last else [], "devices": doc["devices"] if last else [], "offset": 0, "limit": max(len(part), 1),
                 "link_rejections": doc.get("link_rejections", []) if last else [], "subjects": doc.get("subjects", []) if last else []}
-        # The schema the backup was made at goes on every page, so a Worker that is older refuses the first page, before anything is written.
+        # The schema the backup was made at goes on every page, so a 2.4.0 or later Worker at an older schema refuses the first page,
+        # before anything is written. A 2.3 Worker does not check it: update the Worker first (docs/backups.md).
         if "schema_version" in doc:
             body["schema_version"] = doc["schema_version"]
         r = http.call("POST", "/import", body)

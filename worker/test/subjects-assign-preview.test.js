@@ -305,6 +305,18 @@ test("assign-apply never gives a memory a fourth subject, however many it names 
   assert.equal((await linksFrom(app, id)).length, 3);
 });
 
+test("links to three dismissed proposals do not use up a memory's places, so it still joins the subject it names", async () => {
+  const { app, pip } = await world(ON);
+  const id = await mem(app, "---\nname: pip-chewed-the-sofa\ndescription: The sofa lost a corner\n---\nPip chewed the sofa while we were out", { ageDays: 30 });
+  for (const [slug, name] of [["cottage", "Cottage"], ["juno", "Juno"], ["otter", "Otter"]]) {
+    const sid = await addSubject(app, { slug, kind: "asset", name });
+    await app.env.DB.prepare("UPDATE subjects SET status = 'retired' WHERE id = ?").bind(sid).run();
+    await app.env.DB.prepare("INSERT INTO links (source_id, target_id, link_type, created_at, made_by, confidence) VALUES (?, ?, 'about', 1, 'system', 1)").bind(id, sid).run();
+  }
+  await app.call(`${APPLY}?days=3650`, { method: "POST" });
+  assert.ok((await linksFrom(app, id)).some((l) => l.target_id === pip), "the dismissed proposals' links hold no place");
+});
+
 test("assign-apply makes no link to a subject that turned private between the read and the write", async () => {
   const { app } = await world(ON);
   const cottage = await addSubject(app, { slug: "cottage", kind: "asset", name: "Cottage" });

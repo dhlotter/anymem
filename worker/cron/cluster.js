@@ -6,7 +6,7 @@
 // name was a signal too until 2.4.0: it proposed words such as answer, read and push, which name nothing. Then the vectors
 // check that the group is really about one thing: the mean cosine of the members must be 0.55 or more. A group that cannot be
 // checked because the budget is gone is dropped and tried again tomorrow, it is never proposed unchecked. A memory with an
-// about link to a subject that is not retired (a private one too) is not a candidate, so a proposal never pulls a private
+// about link to a subject that is not retired (a private one too), or to a private subject even when retired, is not a candidate, so a proposal never pulls a private
 // subject's members into a shared one. At most three proposals a night, and none while the cap of waiting proposals is reached.
 //
 // A group that fails the cohesion check is remembered for a week (the meta table, one small JSON value), so the same loose
@@ -14,7 +14,7 @@
 import { autoOn } from "../subjects/auto.js";
 import { LIVE } from "../system.js";
 import { MAX_PROPOSED, createProposed } from "../subjects/propose.js";
-import { isGeneric, slugOf as proposedSlug } from "../subjects/hint.js";
+import { isGeneric, plainName, slugOf as proposedSlug } from "../subjects/hint.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const WINDOW_MS = 90 * DAY_MS;
@@ -250,6 +250,7 @@ export async function planClusters(env, { now, budget, apply, propose }) {
   for (const g of groups) {
     const limit = Math.min(MAX_PROPOSALS, room);
     if (STOP.has(g.slug) || isGeneric(g.slug.replace(/-/g, " "))) drop(g, "generic");
+    else if (!plainName(g.name)) drop(g, "bad_name");
     else if (isTaken(taken, g.slug) || isTaken(taken, proposedSlug(g.slug) ?? g.slug)) drop(g, "exists");
     else if (today - (memo[g.slug]?.d ?? -Infinity) < DROP_DAYS) drop(g, "recently_dropped");
     else if (out.candidates.length >= limit) drop(g, limit < MAX_PROPOSALS ? "waiting_full" : "over_cap");

@@ -666,6 +666,17 @@ test("a group whose name becomes a retired subject's slug once the leading the i
   assert.equal(summary.checked, 0);
 });
 
+test("a group whose name holds a word no subject may carry is dropped as bad_name, unchecked", async () => {
+  const app = await clusterApp();
+  await group(app, { n: 5, topic: "prompt engineering", tag: "prompt-engineering" });
+  await indexAll(app);
+  const propose = stubPropose();
+  const { summary } = await runStep(app, clusterStep, { propose });
+  assert.equal(propose.calls.length, 0);
+  assert.equal(summary.dropped.bad_name, 1);
+  assert.equal(summary.checked, 0);
+});
+
 test("a group named by a generic word the hint rule knows is dropped as generic, unchecked", async () => {
   const app = await clusterApp();
   await group(app, { n: 5, topic: "product", tag: "product" });
