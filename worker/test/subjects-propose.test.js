@@ -718,3 +718,18 @@ test("the card is trashed between the click and the card update: accept answers 
   assert.equal(res.status, 404, JSON.stringify(res.json));
   assert.equal((await subjectRows(app))[0].status, "proposed");
 });
+
+test("an accept that fails after the card went active puts the subject and the card back to proposed and pending", async () => {
+  const { app, subject } = await proposed();
+  const real = app.env.DB;
+  let clearing = false;
+  app.env.DB = new Proxy(real, { get: (t, k) => k === "prepare" ? (sql) => { if (/UPDATE memories SET body/.test(sql)) clearing = true; return t.prepare(sql); }
+    : k === "batch" ? (s) => { if (clearing) { clearing = false; throw new Error("D1 down"); } return t.batch(s); }
+    : typeof t[k] === "function" ? t[k].bind(t) : t[k] });
+  assert.equal((await post(app, "/subject/accept", { slug: "pip" })).status, 500);
+  app.env.DB = real;
+  assert.equal((await subjectRows(app))[0].status, "proposed");
+  const card = await cardOf(app, subject.id);
+  assert.deepEqual([card.status, card.body], ["pending", PROPOSED_BRIEF]);
+  assert.equal((await post(app, "/subject/accept", { slug: "pip" })).status, 200, "a second click still works");
+});
