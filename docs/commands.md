@@ -97,6 +97,7 @@ subject.py list [--kind KIND] [--status STATUS]
 subject.py show SLUG
 subject.py add KIND SLUG NAME [--brief TEXT | --brief-file PATH]
 subject.py set SLUG FIELD VALUE
+subject.py kind SLUG KIND
 subject.py alias SLUG NAME
 subject.py scope SLUG shared|private
 subject.py retire SLUG
@@ -111,15 +112,15 @@ A subject is a thing memories are about. Its card is an ordinary memory that hol
 | `list` | One line per subject: `slug  kind  status  scope  N members  name`. `--kind` and `--status` filter, and the status is `proposed`, `active`, `stale` or `retired`. `no subjects` when there are none. Retired subjects are listed too |
 | `show SLUG` | The slug, kind, status, scope and name, then the card id, the aliases, one `field: value` line per field, the brief, and the members (memory id and name), newest first |
 | `add KIND SLUG NAME` | Makes an active subject. The slug is 2 to 40 characters, lowercase letters and digits with single dashes. The name is up to 80 characters. The brief comes from `--brief`, or from `--brief-file`, where `-` reads standard input. Text between `<private>` tags is removed, and a brief that looks like it holds a secret is refused (exit 2) before anything is sent |
-| `set SLUG FIELD VALUE` | Sets one field. An empty VALUE removes it. The allowed fields depend on the kind (person: `relationship`, `known_as`, `work`, `contact`, `birthday`. pet: `name`, `species`, `breed`, `born`, `vet`, `status`, `health_note`. asset: `type`, `name`, `identifier`, `acquired`, `status`, `value_note`. product: `what`, `status`, `repo`, `url`. project: `what`, `status`, `owner`, `repo`. area: `what`, `status`. topic: `what`. Every kind: `notes_at`, where fuller notes live, shown as a Notes line on top of a built brief). The Worker refuses any other field, and a value is up to 200 characters |
-| `kind SLUG KIND` | Changes what kind of thing the subject is, such as `project` to `product`. The card's description and tag follow. A field the new kind does not have is refused, remove it first with `set SLUG FIELD ""` |
+| `set SLUG FIELD VALUE` | Sets one field. An empty VALUE removes it. The allowed fields depend on the kind (person: `relationship`, `known_as`, `work`, `contact`, `birthday`. pet: `name`, `species`, `breed`, `born`, `vet`, `status`, `health_note`. asset: `type`, `name`, `identifier`, `acquired`, `status`, `value_note`. product: `what`, `status`, `repo`, `url`. project: `what`, `status`, `owner`, `repo`. area: `what`, `status`. topic: `what`. Every kind: `notes_at`, where fuller notes live, shown as a Notes line above the brief when recall offers the card). The Worker refuses any other field, and a value is up to 200 characters |
+| `kind SLUG KIND` | Changes what kind of thing the subject is, such as `project` to `product`. The card's description and tag follow, and its other tags, links, slug, aliases and pin stay. A field the new kind does not have is refused, remove it first with `set SLUG FIELD ""`. A Worker older than 2.4.0 cannot change a kind, and the script then says to redeploy it with `setup.py` |
 | `alias SLUG NAME` | Adds another name the subject goes by, stored in lowercase |
 | `scope SLUG shared\|private` | A private subject, its card and the memories only about it are hidden from a device token whose device is set off with `devices.py allow-private`. Only the admin token or a browser login may change a scope |
 | `retire SLUG` | Marks the subject retired. Nothing is deleted |
 | `accept SLUG` | The person's click on a proposed subject. It becomes active, its card memory becomes active, and recall can offer it. It prints `accepted SLUG`. Any other status is refused by the Worker, 409 `not_proposed` |
 | `dismiss SLUG` | The person's click that turns a proposed subject down. It is retired, nothing is deleted, and the slug stays taken so the same proposal does not come back. It prints `dismissed SLUG` |
 
-The system can propose a subject on its own when `SUBJECTS_AUTO` is on (and write briefs when `SUBJECTS_BRIEFS` is on too), and `list --status proposed` shows what waits. `accept` and `dismiss` are for the person to run in their own terminal, never for an agent. See [subjects](subjects.md). Only the admin token and a browser login may write a card, so with a device token every change except reading is refused by the Worker with one plain line (exit 1). `list` and `show` work with a device token, and leave out a private subject the device may not see. See [recall](recall.md) for how a card reaches a prompt.
+The system can propose a subject on its own when `SUBJECTS_AUTO` is on (write briefs when `SUBJECTS_BRIEFS` is on too, and accept a named person, pet, asset, product or project with no click when `SUBJECTS_AUTO_ACCEPT` is on too), and `list --status proposed` shows what waits. `accept` and `dismiss` are for the person to run in their own terminal, never for an agent. See [subjects](subjects.md). Only the admin token and a browser login may write a card, so with a device token every change except reading is refused by the Worker with one plain line (exit 1). `list` and `show` work with a device token, and leave out a private subject the device may not see. See [recall](recall.md) for how a card reaches a prompt.
 
 ### backup.py
 

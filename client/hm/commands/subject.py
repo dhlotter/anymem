@@ -1,7 +1,8 @@
 """`subject.py list | show SLUG | add KIND SLUG NAME | set SLUG FIELD VALUE | kind SLUG KIND | alias SLUG NAME | scope SLUG shared|private | retire SLUG | accept SLUG | dismiss SLUG`:
 the things memories are about (a person, a pet, a car, a project) and the short brief that describes each one. Make or change one only
 when the person asks. The Worker writes the card memory, never write one by hand.
-The system proposes subjects on its own (status proposed). Only the person decides: accept and dismiss are theirs to run, never the agent's."""
+The system proposes subjects on its own (status proposed), and with SUBJECTS_AUTO_ACCEPT on it accepts a named person, pet, asset, product or
+project itself. Otherwise only the person decides: accept and dismiss are theirs to run, never the agent's."""
 from __future__ import annotations
 
 import re

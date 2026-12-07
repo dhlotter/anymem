@@ -334,7 +334,7 @@ def _backup_check(s: config.Settings, today=None) -> Check:
 
 
 def _auto_text(s: config.Settings) -> str:
-    """Whether the system acts on subjects by itself, and writes briefs, from the three switches GET /stats reports. Empty when the Worker does not say
+    """Whether the system acts on subjects by itself, and writes briefs, from the four switches GET /stats reports. Empty when the Worker does not say
     (an older Worker, or a stats reply this client cannot read): a line that guesses is worse than a line that is shorter."""
     try:
         stats = api.request("GET", "/stats", timeout=TIMEOUT, settings=s)
