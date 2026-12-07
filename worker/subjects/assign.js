@@ -8,6 +8,7 @@
 // Budget: one read for the candidate subjects, one for the neighbours' memberships, one for the pairs already linked or
 // rejected. At most 3 reads, and the 4th call of the whole step is the write batch in after.js.
 import { SEES_PRIVATE_SQL } from "./private.js";
+import { nameOf } from "./store.js";
 
 export const MIN_ALIAS_CHARS = 3;
 /** A slug, name or alias of exactly 2 characters matches only as a body signal that needs corroboration, never on its own and never in a name. */
@@ -32,8 +33,6 @@ const WORD = /[\p{L}\p{N}_]/u;
 const round2 = (n) => Math.round(n * 100) / 100;
 const fold = (s) => s.toLowerCase().replace(/\s+/g, " ").trim();
 
-/** The display name sits in the card's description after "<kind> card for ". A hand edited card falls back to the slug. */
-const nameOf = (row) => (row.description.startsWith(`${row.kind} card for `) ? row.description.slice(`${row.kind} card for `.length) : row.slug);
 
 /** True when term appears in text with no letter, digit or underscore next to it. Both are already folded. */
 function hasWord(text, term) {

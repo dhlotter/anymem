@@ -134,6 +134,32 @@ test("POST /subject/update changes the kind, the card's description and tag foll
   assert.equal(card.body, "A small brown dog.", "the brief stays");
 });
 
+test("a kind change keeps the card's other tags, the slug, aliases, links and pin, and an undo of the card keeps the name", async () => {
+  const app = await createApp();
+  const { id } = await add(app, { slug: "fieldnotes", kind: "project", name: "Fieldnotes", aliases: ["field notes"] });
+  await app.env.DB.prepare("INSERT INTO memory_tags (memory_id, tag) VALUES (?, 'capsule:core')").bind(id).run();
+  const member = await note(app, "Fieldnotes went live on the store.");
+  await about(app, member, id);
+  const res = await post(app, "/subject/update", { slug: "fieldnotes", kind: "product" });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  const s = res.json.subject;
+  assert.deepEqual([s.slug, s.aliases, s.fields.brief_pinned?.value], ["fieldnotes", ["field notes"], "yes"]);
+  const card = (await app.call(`/entry?id=${id}`)).json.entry;
+  assert.deepEqual(card.tags, ["capsule:core", "subject", "subject-kind:product", "subject:fieldnotes"]);
+  assert.equal((await rows(app, "SELECT * FROM links WHERE source_id = ? AND target_id = ? AND link_type = 'about'", member, id)).length, 1);
+  // the card goes back to the version the kind change replaced, the row stays a product, and the name is still read
+  assert.equal((await post(app, "/undo", { id })).status, 200);
+  assert.equal((await app.call("/subject?slug=fieldnotes")).json.subject.name, "Fieldnotes");
+});
+
+test("null for a key that is neither held nor a field of the kind is refused, so a typo is not a silent 200", async () => {
+  const app = await createApp();
+  await add(app);
+  const res = await post(app, "/subject/update", { slug: "pip", fields: { speices: null } });
+  assert.deepEqual([res.status, res.json.code], [400, "bad_field"]);
+  assert.equal((await post(app, "/subject/update", { slug: "pip", fields: { breed: null } })).status, 200, "a field of the kind may be removed though it is not set");
+});
+
 test("a new brief or name writes a new version of the card memory with the reason update", async () => {
   const app = await createApp();
   const { id } = await add(app);

@@ -29,6 +29,7 @@ import { auditStatement } from "../audit.js";
 import { createStore } from "../memory/store.js";
 import { BRIEF_FORMAT, buildBrief, checkBrief, MAX_IDS, MAX_LINES, memberHash, NEWEST_MEMBERS, OLDEST_MEMBERS, renderBrief, withBrief } from "../subjects/brief.js";
 import { briefsOn } from "../subjects/auto.js";
+import { nameOf } from "../subjects/store.js";
 import { auditRow, CLEAR_COST, CLEARED, clearIneligible } from "../subjects/clear.js";
 
 export { CLEARED };
@@ -64,7 +65,7 @@ export const failuresOf = (reason) => Number(/^model\.fail\.(\d+)$/.exec(reason 
 // status as it is does not move it (an update reads the old row, so the test of the old status holds whatever the order of the columns).
 const CHANGED = "CASE WHEN status <> 'stale' THEN ? ELSE updated_at END";
 
-export const nameOf = (row) => (row.description.startsWith(`${row.kind} card for `) ? row.description.slice(`${row.kind} card for `.length) : row.slug);
+export { nameOf };
 
 /** A hand written brief. The field is set by hand, so it may be a plain value or a field with a value. */
 export function isPinned(fields) {

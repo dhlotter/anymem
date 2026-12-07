@@ -9,6 +9,7 @@ import { arms, closeness, heldBack, hookQuery, injectedHits, injectedText, parse
 import { findProfile, parseFacts, pendingCurrent, pendingField, pendingValue, personLines, renderFacts, setFact, tagsFor } from "../ui/lib/profile.js";
 import { hashFor, memoryLink, NAV, parseHash } from "../ui/lib/route.js";
 import { fieldLabel, FIELD_KEYS, KINDS, sortSubjects, subjectHref, subjectQuery, subjectsOf, validSlug } from "../ui/lib/subjects.js";
+import { FIELD_KEYS as STORE_FIELD_KEYS, KINDS as STORE_KINDS } from "../subjects/store.js";
 import { redoUndo } from "../ui/lib/drawer.js";
 import { ApiError, describeError, isMissingRoute, request } from "../ui/lib/api.js";
 import { backupItems } from "../ui/screens/health.js";
@@ -352,7 +353,12 @@ test("the subject helpers: slug rule, field labels, the query, and every kind ha
   for (const bad of ["p", "x".repeat(41), "Pip", "pip-", "-pip", "pip--dog", "pip dog", "pip_dog", ""]) assert.equal(validSlug(bad), false, bad);
   assert.equal(fieldLabel("known_as"), "Known as");
   assert.equal(fieldLabel("health_note"), "Health note");
+  assert.equal(fieldLabel("url"), "URL");
+  assert.equal(fieldLabel("notes_at"), "Notes live at");
   assert.deepEqual(Object.keys(FIELD_KEYS), KINDS);
+  // the form offers what the Worker accepts: its kinds and its keys, less brief_pinned, which a person sets by writing a brief
+  assert.deepEqual(KINDS, STORE_KINDS);
+  for (const kind of KINDS) assert.deepEqual(FIELD_KEYS[kind], STORE_FIELD_KEYS[kind].filter((k) => k !== "brief_pinned"), kind);
   assert.equal(subjectQuery({ kind: "pet", status: "", q: "pip dog", sort: "name" }), "kind=pet&q=pip+dog", "empty filters and the sort are not sent, the page sorts");
   assert.equal(subjectQuery({}), "");
 });

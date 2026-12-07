@@ -390,6 +390,19 @@ test("a memory whose only subject was dismissed can carry a new hint", async () 
   assert.notEqual(res.reason, "already_linked");
 });
 
+test("an automatic accept that fails leaves the proposal waiting and writes a 500 accept row, and an area always waits", async () => {
+  const app = await createApp({ env: AUTO });
+  const real = app.env.DB;
+  app.env.DB = new Proxy(real, { get: (t, k) => (k === "prepare" ? (sql) => { if (/UPDATE subjects SET status = 'active'/.test(sql)) throw new Error("D1 down"); return t.prepare(sql); } : typeof t[k] === "function" ? t[k].bind(t) : t[k]) });
+  await put(app, PIP, { subject: PIP_HINT });
+  app.env.DB = real;
+  assert.equal((await subjectRows(app))[0].status, "proposed");
+  const accept = await rows(app, "SELECT status FROM audit WHERE route = 'accept.subject'");
+  assert.deepEqual(accept.map((a) => a.status), [500]);
+  await put(app, "The garden is my weekend area of work, roses and beans.", { subject: { name: "Garden", kind: "area" } });
+  assert.equal((await subjectRows(app)).find((r) => r.slug === "garden")?.status, "proposed");
+});
+
 test("the same memory twice is one mention, not two", async () => {
   const app = await createApp({ env: DEFAULT_ON });
   await put(app, "Pip is my dog, a small brown beagle who hates thunder.", { subject: PIP_HINT });

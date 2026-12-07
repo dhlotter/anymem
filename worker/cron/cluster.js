@@ -3,11 +3,11 @@
 // (a pending card), nothing is linked to a subject until they click Accept.
 //
 // The signals are free and deterministic. A group is a shared plain tag or a shared project. The leading word of a memory
-// name was a signal too until 2.4.0: it proposed words such as answer, read and push, which name nothing. Then the vectors check that the group is really about one thing: the mean cosine of the members must
-// be 0.55 or more. A group that cannot be checked because the budget is gone is dropped and tried again tomorrow, it is
-// never proposed unchecked. A memory with an about link to any subject (a private one too) is not a candidate, so a
-// proposal never pulls a private subject's members into a shared one. At most three proposals a night, and none while the
-// cap of waiting proposals is reached.
+// name was a signal too until 2.4.0: it proposed words such as answer, read and push, which name nothing. Then the vectors
+// check that the group is really about one thing: the mean cosine of the members must be 0.55 or more. A group that cannot be
+// checked because the budget is gone is dropped and tried again tomorrow, it is never proposed unchecked. A memory with an
+// about link to a subject that is not retired (a private one too) is not a candidate, so a proposal never pulls a private
+// subject's members into a shared one. At most three proposals a night, and none while the cap of waiting proposals is reached.
 //
 // A group that fails the cohesion check is remembered for a week (the meta table, one small JSON value), so the same loose
 // groups do not use the night's few checks again and again while a good smaller group is never looked at.

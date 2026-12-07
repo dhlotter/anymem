@@ -115,8 +115,12 @@ function withPin(fields, brief) {
 /** The text of a card memory. The name line is the slug, the description holds the display name. */
 const cardContent = ({ slug, kind, name, brief }) => `---\nname: ${slug}\ndescription: ${kind} card for ${name}\nmetadata:\n  type: project\n---\n\n${brief}`;
 
-/** The display name sits in the card's description after "<kind> card for ". A card that was edited by hand falls back to the slug. */
-const nameOf = (row) => (row.description.startsWith(`${row.kind} card for `) ? row.description.slice(`${row.kind} card for `.length) : row.slug);
+const CARD_DESCRIPTION = new RegExp(`^(?:${KINDS.join("|")}) card for (.+)$`, "s");
+/**
+ * The display name sits in the card's description after "<kind> card for ". Any kind's prefix counts, so a card version from before a
+ * kind change (an undo) or a half written one still gives the name. A card that was edited by hand falls back to the slug.
+ */
+export const nameOf = (row) => CARD_DESCRIPTION.exec(row.description ?? "")?.[1] ?? row.slug;
 
 const PICK = "s.id, s.slug, s.kind, s.status, s.scope, s.fields, s.aliases, s.created_at, s.updated_at, s.built_at, s.stale_reason, m.description, m.body";
 
@@ -228,6 +232,11 @@ export function createSubjectStore(db, now = Date.now) {
       const fieldsIn = written ? withPin(f.fields, brief) : f.fields;
       const fieldsNow = fieldsIn === undefined ? JSON.parse(cur.fields) : mergeFields(kind, JSON.parse(cur.fields), fieldsIn, at);
       if (fieldsIn !== undefined) set.fields = JSON.stringify(fieldsNow);
+      if (fieldsIn !== undefined && fieldsIn !== null && typeof fieldsIn === "object") {
+        // null removes a key the subject holds or one its kind knows. Any other key is a typo, and a 200 would hide it.
+        const unknown = Object.keys(fieldsIn).filter((key) => fieldsIn[key] === null && !(key in JSON.parse(cur.fields)) && !FIELD_KEYS[kind].includes(key));
+        if (unknown.length) throw badRequest(`${unknown.join(", ")} is not a field of this ${kind}.`, "bad_field");
+      }
       if (rekind) {
         const kept = Object.keys(fieldsNow).filter((key) => !FIELD_KEYS[kind].includes(key));
         if (kept.length) throw badRequest(`A ${kind} has no field ${kept.join(", ")}. Send it as null to remove it.`, "bad_field");
@@ -236,9 +245,12 @@ export function createSubjectStore(db, now = Date.now) {
       // The person's text cites no memory. The links of an earlier system build go in the same batch as the new text, or forgetting a
       // memory that build cited would blank the person's own brief and its versions.
       const own = written ? [db.prepare("DELETE FROM links WHERE source_id = ? AND link_type = 'derived_from'").bind(id)] : [];
-      // A new kind is in the card's description and its subject-kind tag, so the card gets a new version too.
-      const tags = rekind ? ["subject", `subject:${cur.slug}`, `subject-kind:${kind}`] : undefined;
-      if (f.name !== undefined || f.brief !== undefined || revived || rekind) await memories.update({ id, content: cardContent({ slug: cur.slug, kind, name, brief }), tags, extra: own });
+      // A new kind is in the card's description and its subject-kind tag, so the card gets a new version too. Its other tags stay.
+      let tags;
+      if (rekind) {
+        const { results } = await db.prepare("SELECT tag FROM memory_tags WHERE memory_id = ?").bind(id).all();
+        tags = [...results.map((r) => r.tag).filter((t) => !t.startsWith("subject-kind:")), `subject-kind:${kind}`];
+      }
       set.updated_at = at;
       const columns = Object.keys(set);
       const save = db.prepare(`UPDATE subjects SET ${columns.map((c) => `${c} = ?`).join(", ")} WHERE id = ?`).bind(...columns.map((c) => set[c]), id);
@@ -247,7 +259,9 @@ export function createSubjectStore(db, now = Date.now) {
       const first = [];
       if (f.status === "active" && cur.status === "retired") first.push(db.prepare(`${DROP_PRIVATE_EVIDENCE_SQL} AND EXISTS (SELECT 1 FROM memories WHERE id = ? AND status = 'pending')`).bind(id, id));
       if (f.scope === "shared" && cur.scope === "private") first.push(db.prepare(SHED_ON_SHARE_SQL).bind(id, id));
-      if (first.length) await db.batch([...first, save]);
+      // The card and the subject row are written in one batch, so a kind change can never leave the card and the row disagreeing.
+      if (f.name !== undefined || f.brief !== undefined || revived || rekind) await memories.update({ id, content: cardContent({ slug: cur.slug, kind, name, brief }), tags, extra: [...own, ...first, save] });
+      else if (first.length) await db.batch([...first, save]);
       else await save.run();
       // A dismissed proposal still has a pending card. Bringing the subject back makes the card active too, or recall would never offer it.
       if (f.status === "active" && (await db.prepare("SELECT status FROM memories WHERE id = ?").bind(id).first())?.status === "pending") await memories.setStatus(id, "active");

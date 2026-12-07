@@ -7,6 +7,7 @@ import { keywordSearch } from "./fts.js";
 import { cleanQuery } from "./query.js";
 import { minRerank, minSimilarity, RARE_IDF, ruleChecks } from "./relevance.js";
 import { hiddenIds, mayBeRestricted, SEES_PRIVATE_SQL, visibleOnly } from "../subjects/private.js";
+import { nameOf } from "../subjects/store.js";
 
 export const RRF_K = 60;
 export const RARE_BOOST = 2; // a keyword hit that holds a rare word counts double, so an exact identifier beats a vague neighbour
@@ -213,8 +214,6 @@ export async function recall(env, params, now) {
   return { query, results, ...(subjects ? { subjects } : {}), timings, ...(degraded ? { degraded } : {}) };
 }
 
-/** The display name of a card. The card's description is "<kind> card for <name>". */
-const nameOf = (row) => (row.description.startsWith(`${row.kind} card for `) ? row.description.slice(`${row.kind} card for `.length) : row.slug);
 
 /** Where the subject's fuller notes live, the notes_at field a person set, as a first line. Read at recall, so an edit shows at once, a pinned brief gets it too, and it is not part of the brief the model checks. */
 export function notesLine(fields) {

@@ -121,9 +121,13 @@ def _subjects_route(state: FakeWorker, method: str, path: str, query: dict, b: d
             return _refusal("bad_status", "status must be active or retired.")
         if b.get("scope", "shared") not in ("shared", "private"):
             return _refusal("bad_scope", "scope must be shared or private.")
-        fields = _merged_fields(b.get("kind", row["kind"]), row["fields"], b.get("fields"), at)
+        kind = b.get("kind", row["kind"])
+        fields = _merged_fields(kind, row["fields"], b.get("fields"), at)
         if isinstance(fields, tuple):
             return fields
+        kept = [k for k in fields if k not in FIELD_KEYS[kind]]
+        if kind != row["kind"] and kept:  # like the real Worker, a new kind never silently drops a field
+            return _refusal("bad_field", f"A {kind} has no field {', '.join(kept)}. Send it as null to remove it.")
         row.update(fields=fields, updated_at=at, **{k: b[k] for k in ("name", "kind", "brief", "scope", "status") if k in b})
         if "aliases" in b:
             row["aliases"] = [str(a).lower() for a in b["aliases"]]  # replaces the list, like the real Worker

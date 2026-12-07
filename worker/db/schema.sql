@@ -94,7 +94,7 @@ CREATE TABLE IF NOT EXISTS link_rejections (
 
 -- A subject is a thing memories are about. Its card is an ordinary memory (id is the card memory id) that holds the brief.
 -- A memory is a member when an about link runs from it to the card. fields is JSON {key: {value, confirmed_at, source}}, aliases a JSON list.
--- member_hash, built_at and stale_reason are on the updated_at line because that is where ALTER TABLE ADD COLUMN puts them in migration 0007.
+-- member_hash, built_at and stale_reason sit on the updated_at line, where migration 0007 put them, and migration 0008 rebuilds the table with that same text.
 CREATE TABLE IF NOT EXISTS subjects (
   id TEXT PRIMARY KEY,
   slug TEXT NOT NULL UNIQUE,

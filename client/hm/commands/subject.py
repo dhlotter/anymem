@@ -152,8 +152,14 @@ def _alias(ns) -> int:
 
 
 def _kind(ns) -> int:
-    _update(ns.slug, kind=ns.kind)
-    print(f"{ns.slug} is now a {ns.kind}")
+    try:
+        _update(ns.slug, kind=ns.kind)
+    except api.ApiError as err:
+        # A Worker from before 2.4.0 does not know kind and answers that nothing was sent.
+        if "Send at least one of" in err.message and "kind" not in err.message:
+            raise api.ApiError(err.status, "This Worker cannot change a kind yet. Redeploy it with setup.py, then run this again.", err.body) from err
+        raise
+    print(f"{ns.slug} is now {'an' if ns.kind[0] in 'aeiou' else 'a'} {ns.kind}")
     return 0
 
 

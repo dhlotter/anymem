@@ -19,8 +19,9 @@ export const FILTER_KEYS = ["kind", "status", "scope", "q", "sort"];
 /** Lowercase letters and digits with single dashes between them, 2 to 40 characters, the Worker's slug rule. */
 export const validSlug = (s) => /^[a-z0-9]+(-[a-z0-9]+)*$/.test(s) && s.length >= 2 && s.length <= 40;
 
+const LABELS = { url: "URL", notes_at: "Notes live at" };
 /** "known_as" as "Known as". */
-export const fieldLabel = (key) => `${key[0].toUpperCase()}${key.slice(1).replace(/_/g, " ")}`;
+export const fieldLabel = (key) => LABELS[key] ?? `${key[0].toUpperCase()}${key.slice(1).replace(/_/g, " ")}`;
 
 /** The query string GET /subjects takes. Sorting is done here, because a person's subjects fit on one page. */
 export const subjectQuery = (f) => new URLSearchParams(["kind", "status", "scope", "q"].filter((k) => f[k]).map((k) => [k, f[k]])).toString();

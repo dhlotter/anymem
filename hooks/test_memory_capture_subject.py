@@ -43,6 +43,10 @@ check("the prompt asks for a subject hint and still formats", "Set it only when 
 check("the prompt says never for a general rule or a company or tool", "Never set it for a general rule or preference" in cap.PROMPT and "never for a company or a tool unless it is the user's own product or project" in cap.PROMPT)
 filled = cap.PROMPT % (5, "known", "USER: hello")
 check("the filled prompt keeps the subject element in the JSON line", '"subject": {"name"' in filled and "USER: hello" in filled)
+import json as _json, pathlib as _pathlib, re as _re
+_store = (_pathlib.Path(__file__).resolve().parents[1] / "worker" / "subjects" / "store.js").read_text()
+_worker_kinds = _json.loads(_re.search(r"export const KINDS = (\[[^\]]*\]);", _store).group(1))
+check("the hook knows the Worker's kinds", sorted(cap.SUBJECT_KINDS) == sorted(_worker_kinds))
 check("the prompt has no dash connectors", "—" not in cap.PROMPT and "–" not in cap.PROMPT)
 
 # screening keeps a good hint and drops a bad one without losing the memory

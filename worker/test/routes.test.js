@@ -60,6 +60,13 @@ test("GET /stats on an empty store", async () => {
     brief_model: null, subjects_auto_accept: false, last_run: null, ...EMPTY_COUNTERS });
 });
 
+test("GET /stats reports the auto accept switch and a trimmed brief model when they are set", async () => {
+  const app = await createApp({ env: { SUBJECTS: "on", SUBJECTS_AUTO: "on", SUBJECTS_AUTO_ACCEPT: "on", BRIEF_MODEL: " @cf/some/model " } });
+  const { json } = await app.call("/stats");
+  assert.equal(json.subjects_auto_accept, true);
+  assert.equal(json.brief_model, "@cf/some/model");
+});
+
 test("GET /stats counts by status and origin, unvectorized and unclassified", async () => {
   const app = await createApp();
   await addMemory(app.env.DB, "a", { origin: "capture", status: "active" });
@@ -212,4 +219,8 @@ test("the Worker version is 2.4.0 and matches package.json and the plugin manife
   assert.equal(VERSION, "2.4.0");
   assert.equal(read("../package.json").version, VERSION);
   assert.equal(read("../../.claude-plugin/plugin.json").version, VERSION);
+  assert.equal(read("../../.codex-plugin/plugin.json").version, VERSION);
+  for (const doc of ["../README.md", "../ARCHITECTURE.md"]) {
+    assert.match(readFileSync(new URL(doc, import.meta.url), "utf8"), new RegExp(`^Version ${VERSION.replaceAll(".", "\\.")}[ .]`, "m"), doc);
+  }
 });
