@@ -76,7 +76,7 @@ MIN_USER_CHARS_FACT = 30
 TYPES = ("user", "feedback", "project", "reference")
 SUBJECT_KINDS = ("person", "pet", "asset", "product", "project", "area", "topic")  # the Worker's subject kinds
 # Names that name nothing. The Worker holds the full list and refuses these again, this only saves a hint that cannot work.
-GENERIC_SUBJECTS = frozenset("the a an it this that user thing project work home team me my i you we they someone something people person company app code repo task topic area".split())
+GENERIC_SUBJECTS = frozenset("the a an it this that user thing project work home team me my i you we they someone something people person company app product products asset assets code repo task topic area".split())
 SECRET_RE = re.compile(
     r"(sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{12,}"
     r"|Bearer\s+[A-Za-z0-9._~+/-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY)")

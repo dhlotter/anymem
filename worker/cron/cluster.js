@@ -85,9 +85,9 @@ export function cohesion(vectors) {
   return pairs ? sum / pairs : 0;
 }
 
-/** The memories no subject has claimed: live, captured or written by hand, recent, not a card, with no about link. */
+/** The memories no subject has claimed: live, captured or written by hand, recent, not a card, with no about link to a subject that is not retired. A dismissed proposal keeps its evidence links, but they hold no memory back. */
 const CANDIDATES = `${LIVE} AND origin IN ('capture', 'explicit') AND created_at >= ?
-  AND NOT EXISTS (SELECT 1 FROM links l WHERE l.source_id = memories.id AND l.link_type = 'about')
+  AND NOT EXISTS (SELECT 1 FROM links l JOIN subjects s ON s.id = l.target_id WHERE l.source_id = memories.id AND l.link_type = 'about' AND s.status <> 'retired')
   AND NOT EXISTS (SELECT 1 FROM memory_tags t WHERE t.memory_id = memories.id AND t.tag = 'subject')`;
 
 async function readCandidates(db, now) {
@@ -106,7 +106,7 @@ async function readCandidates(db, now) {
  */
 async function readState(db) {
   const [subjects, memo, waiting] = await db.batch([
-    db.prepare("SELECT slug, aliases FROM subjects"),
+    db.prepare("SELECT slug, aliases, status FROM subjects"),
     db.prepare("SELECT value FROM meta WHERE key = ?").bind(MEMO_KEY),
     db.prepare("SELECT COUNT(*) AS n FROM subjects WHERE status = 'proposed'"),
   ]);
@@ -132,11 +132,16 @@ function pruneMemo(memo, today) {
   return Object.fromEntries(fresh.slice(0, MEMO_MAX));
 }
 
-/** Every slug and alias a subject has. A retired subject keeps its slug on purpose, it is what stops a proposal coming back. */
+/**
+ * Every slug and alias a subject has, each with whether the subject is still in use (not retired). A retired subject keeps its slug
+ * on purpose, it is what stops the same proposal coming back, but it blocks only that exact name (see isTaken).
+ */
 function takenNames(results) {
-  const taken = new Set();
+  const taken = new Map();
   for (const r of results) {
-    taken.add(r.slug);
+    const live = r.status !== "retired";
+    const add = (name) => taken.set(name, taken.get(name) || live);
+    add(r.slug);
     let aliases = [];
     try {
       aliases = JSON.parse(r.aliases);
@@ -144,9 +149,9 @@ function takenNames(results) {
       // an unreadable list holds no alias we can honour
     }
     for (const a of Array.isArray(aliases) ? aliases : []) {
-      taken.add(String(a).toLowerCase());
+      add(String(a).toLowerCase());
       const slug = slugOf(a);
-      if (slug) taken.add(slug);
+      if (slug) add(slug);
     }
   }
   return taken;
@@ -156,11 +161,12 @@ function takenNames(results) {
  * True when a subject already carries the group's name, whole or as a whole dash separated word of its slug (toyota-corolla holds
  * corolla), or the other way round (the project folder app-android-fieldnotes holds the subject fieldnotes). The reverse only
  * counts for a taken name of 4 characters or more, so a two letter slug cannot block every group that happens to hold it.
+ * A retired subject only blocks its exact name, so a dismissed proposal for "push" never blocks push-notifications.
  */
 function isTaken(taken, slug) {
   if (taken.has(slug)) return true;
   const wrapped = `-${slug}-`;
-  for (const t of taken) if (`-${t}-`.includes(wrapped) || (t.length >= 4 && wrapped.includes(`-${t}-`))) return true;
+  for (const [t, live] of taken) if (live && (`-${t}-`.includes(wrapped) || (t.length >= 4 && wrapped.includes(`-${t}-`)))) return true;
   return false;
 }
 

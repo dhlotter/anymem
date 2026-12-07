@@ -146,7 +146,7 @@ test("two proposals for one slug at once make one subject, and the loser leaves 
 test("a generic name is refused, whatever the case and the article", async () => {
   const app = await createApp({ env: ON });
   const memory = (await put(app, "Some note.")).json.id;
-  const names = ["the", "it", "user", "thing", "project", "work", "home", "team", "me", "The Team", "my home", "Work", "someone", "something", "2024", "stuff", "people", "assistant", "client", "Test"];
+  const names = ["the", "it", "user", "thing", "project", "work", "home", "team", "me", "The Team", "my home", "Work", "someone", "something", "2024", "stuff", "people", "assistant", "client", "Test", "the product", "our product", "Assets"];
   for (const name of names) {
     const res = await createProposed(app.env, { name, kind: "topic", evidence: [{ id: memory, confidence: 1 }], now: clock(app) });
     assert.deepEqual([name, res.ok, res.reason], [name, false, "generic"]);
@@ -342,6 +342,52 @@ test("SUBJECTS_AUTO_ACCEPT leaves a topic, and every hint while the switch is of
   const off = await createApp({ env: ON });
   await put(off, PIP, { subject: PIP_HINT });
   assert.deepEqual((await subjectRows(off)).map((r) => [r.slug, r.status]), [["pip", "proposed"]]);
+});
+
+const AUTO = { ...ON, SUBJECTS_AUTO_ACCEPT: "on" };
+
+test("a named thing is accepted with no click even when the proposal queue is full, and a topic is still refused", async () => {
+  const app = await createApp({ env: AUTO });
+  for (let i = 0; i < MAX_PROPOSED; i++) {
+    const id = (await put(app, `Zorbo${"abcdefghijklmnopqrstuvwxyz"[i]} is a garden topic we keep notes on, number ${i}.`)).json.id;
+    assert.equal((await createProposed(app.env, { name: `Zorbo${"abcdefghijklmnopqrstuvwxyz"[i]}`, kind: "topic", evidence: [{ id, confidence: 1 }], now: clock(app) })).ok, true);
+  }
+  await put(app, PIP, { subject: PIP_HINT });
+  assert.equal((await subjectRows(app)).find((r) => r.slug === "pip")?.status, "active");
+  const topic = (await put(app, "Sourdough baking is my weekend hobby, I keep a starter.")).json.id;
+  assert.deepEqual(await proposeFromHint(app.env, { memoryId: topic, hint: { name: "Sourdough", kind: "topic" }, now: clock(app) }), { ok: false, reason: "too_many" });
+});
+
+test("a named thing that waits from before the switch was on is accepted at its next mention", async () => {
+  const app = await createApp({ env: ON });
+  await put(app, PIP, { subject: PIP_HINT });
+  assert.equal((await subjectRows(app))[0].status, "proposed");
+  app.env.SUBJECTS_AUTO_ACCEPT = "on";
+  const res = await put(app, "Pip needs a walk before the rain starts, the beagle gets restless.", { subject: PIP_HINT });
+  assert.equal(res.json.ok, true);
+  assert.equal((await subjectRows(app))[0].status, "active");
+});
+
+test("a variant of a subject in use is left waiting for a click, so auto-accept never makes a duplicate", async () => {
+  const app = await createApp({ env: AUTO });
+  await addSubject(app, { slug: "lg-tv", kind: "asset", name: "LG TV" });
+  await put(app, "The LG webOS TV in the lounge needs a firmware update.", { subject: { name: "LG webOS TV", kind: "asset" } });
+  assert.equal((await subjectRows(app)).find((r) => r.slug === "lg-webos-tv")?.status, "proposed");
+});
+
+test("a remembered mention that was forgotten since does not count toward an accept", async () => {
+  const app = await createApp({ env: { ...DEFAULT_ON, SUBJECTS_AUTO_ACCEPT: "on" } });
+  const first = (await put(app, "Pip is my dog, a small brown beagle who hates thunder.", { subject: PIP_HINT })).json;
+  assert.equal((await post(app, "/forget", { id: first.id })).status, 200);
+  await put(app, "Pip needs a walk before the rain starts, the beagle gets restless.", { subject: PIP_HINT });
+  assert.deepEqual((await subjectRows(app)).map((r) => [r.slug, r.status]), [["pip", "proposed"]]);
+});
+
+test("a memory whose only subject was dismissed can carry a new hint", async () => {
+  const { app, memory } = await proposed();
+  assert.equal((await post(app, "/subject/dismiss", { slug: "pip" })).status, 200);
+  const res = await proposeFromHint(app.env, { memoryId: memory, hint: { name: "beagle", kind: "pet" }, now: clock(app) });
+  assert.notEqual(res.reason, "already_linked");
 });
 
 test("the same memory twice is one mention, not two", async () => {

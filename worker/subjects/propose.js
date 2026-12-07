@@ -1,6 +1,8 @@
-// Proposed subjects. The system never makes an active subject on its own. It makes a proposal: a subject row with status `proposed`
-// and a card memory with status `pending`, which recall and search never return. The person accepts it (it becomes active and
-// the evidence is already linked) or dismisses it (it is retired and the slug stays taken, so the same proposal never comes back).
+// Proposed subjects. The system makes a proposal: a subject row with status `proposed` and a card memory with status `pending`,
+// which recall and search never return. The person accepts it (it becomes active and the evidence is already linked) or dismisses
+// it (it is retired and the slug stays taken, so the same proposal never comes back). With SUBJECTS_AUTO_ACCEPT on, a hint for a
+// named thing (AUTO_ACCEPT_KINDS) that enough live memories name is accepted at once, with no click. Topics, areas and nightly
+// cluster groups always wait for the click.
 import { recordAudit } from "../audit.js";
 import { parseMemory } from "../memory/parse.js";
 import { createStore } from "../memory/store.js";
@@ -74,10 +76,11 @@ async function audit(db, { step, conf, now, status, ids }) {
  * step says who is proposing, "propose" for a hint or "cluster" for the nightly clustering, and picks the audit route.
  * Never throws.
  * @param {{DB: any}} env
- * @param {{name: string, kind: string, evidence: {id: string, confidence: number}[], now: (() => number) | number, madeBy?: string, step?: "propose" | "cluster"}} f
- * @returns {Promise<{ok: true, slug: string, id: string} | {ok: false, reason: string}>}
+ * capped false lets the proposal past MAX_PROPOSED, for a hint that is accepted at once and so never waits.
+ * @param {{name: string, kind: string, evidence: {id: string, confidence: number}[], now: (() => number) | number, madeBy?: string, step?: "propose" | "cluster", capped?: boolean}} f
+ * @returns {Promise<{ok: true, slug: string, id: string, linked: number} | {ok: false, reason: string}>}
  */
-export async function createProposed(env, { name, kind, evidence, now, madeBy = "system", step = "propose" }) {
+export async function createProposed(env, { name, kind, evidence, now, madeBy = "system", step = "propose", capped = true }) {
   const clock = asClock(now);
   const db = env.DB;
   let text;
@@ -99,7 +102,7 @@ export async function createProposed(env, { name, kind, evidence, now, madeBy = 
   if (!proof.length) return { ok: false, reason: "no_evidence" };
 
   const folded = text.toLowerCase().split(/\s+/).join(" ");
-  const who = STEPS[step] ? step : "propose";
+  const who = step === "cluster" ? "cluster" : "propose";
   let cardId = null;
   let rowMade = false;
   let evidenced = false;
@@ -122,7 +125,7 @@ export async function createProposed(env, { name, kind, evidence, now, madeBy = 
       // The cap is part of the insert, so many proposals at once cannot all pass a check that each made before any of them wrote.
       const made = await db
         .prepare("INSERT INTO subjects (id, slug, kind, status, scope, fields, aliases, created_at, updated_at) SELECT ?, ?, ?, 'proposed', 'shared', '{}', '[]', ?, ? WHERE (SELECT COUNT(*) FROM subjects WHERE status = 'proposed') < ?")
-        .bind(card.id, slug, kind, at, at, MAX_PROPOSED)
+        .bind(card.id, slug, kind, at, at, capped ? MAX_PROPOSED : Number.MAX_SAFE_INTEGER)
         .run();
       if (made.meta.changes === 0) {
         await undo();
@@ -147,7 +150,8 @@ export async function createProposed(env, { name, kind, evidence, now, madeBy = 
           .bind(e.id, card.id, at, madeBy, e.confidence, e.id, e.id, e.id),
       ),
     );
-    if (!linked.some((r) => r.meta.changes > 0)) {
+    const count = linked.filter((r) => r.meta.changes > 0).length;
+    if (!count) {
       // A proposal with no evidence is a card nobody can judge, and its slug would stay taken, so it is not kept.
       await undo();
       return { ok: false, reason: "no_evidence" };
@@ -155,7 +159,7 @@ export async function createProposed(env, { name, kind, evidence, now, madeBy = 
     evidenced = true;
     const conf = round2(proof.reduce((sum, e) => sum + e.confidence, 0) / proof.length);
     await audit(db, { step: who, conf, now: clock, status: 200, ids: [card.id, ...proof.map((e) => e.id)] });
-    return { ok: true, slug, id: card.id };
+    return { ok: true, slug, id: card.id, linked: count };
   } catch {
     console.error("proposing a subject failed");
     // Anything that went wrong before the evidence was written leaves no card and no row behind, so a retry is not told "exists" for ever.
@@ -183,11 +187,13 @@ export async function acceptProposed(env, id, now, later) {
   await env.DB.prepare(`${DROP_PRIVATE_EVIDENCE_SQL} AND EXISTS (SELECT 1 FROM subjects WHERE id = ? AND status = 'proposed')`).bind(id, id).run();
   const claim = await env.DB.prepare("UPDATE subjects SET status = 'active', updated_at = ? WHERE id = ? AND status = 'proposed'").bind(now(), id).run();
   if (claim.meta.changes === 0) return null;
+  let cleared = false;
   try {
     await createStore(env.DB, now).setStatus(id, "active");
     // The one line the system wrote is not a brief, so it goes. A brief the person already edited stays.
     if (before.brief.trim() === PROPOSED_BRIEF) {
       await subjects.update(id, { brief: "" });
+      cleared = true;
       const job = indexMemories(env, [id], now).catch(() => console.error("indexing failed"));
       if (later) later(job);
       else await job;
@@ -195,6 +201,8 @@ export async function acceptProposed(env, id, now, later) {
   } catch (err) {
     await env.DB.prepare("UPDATE subjects SET status = 'proposed' WHERE id = ? AND status = 'active'").bind(id).run().catch(() => {});
     await createStore(env.DB, now).setStatus(id, "pending").catch(() => {});
+    // Put the placeholder back, so a later click still sees the system's line and reindexes the card.
+    if (cleared) await subjects.update(id, { brief: PROPOSED_BRIEF }).catch(() => {});
     throw err;
   }
   return subjects.get(id);
@@ -203,11 +211,36 @@ export async function acceptProposed(env, id, now, later) {
 const wordsOf = (slug) => new Set(String(slug).split("-").filter(Boolean));
 const isSubset = (small, big) => small.size > 0 && [...small].every((w) => big.has(w));
 
-/** The proposed subject a name is the same thing as, by whole dash separated words of the slug (lg-tv and lg-webos-tv), or null. */
-async function matchingProposal(db, slug) {
+/**
+ * The subject in one of the given statuses that a name is the same thing as, by whole dash separated words of the slug (lg-tv and
+ * lg-webos-tv), or null.
+ * @param {string[]} statuses
+ */
+async function matchingSubject(db, slug, statuses) {
   const mine = wordsOf(slug);
-  const { results } = await db.prepare("SELECT id, slug FROM subjects WHERE status = 'proposed'").all();
+  const { results } = await db.prepare(`SELECT id, slug, kind FROM subjects WHERE status IN (${statuses.map(() => "?").join(", ")})`).bind(...statuses).all();
   return (results ?? []).find((r) => { const theirs = wordsOf(r.slug); return isSubset(mine, theirs) || isSubset(theirs, mine); }) ?? null;
+}
+
+/** Accept a proposal with no click and write the audit row, failed or not. Returns whether it is active now. Never throws. */
+async function autoAccept(env, id, ids, clock) {
+  try {
+    if (await acceptProposed(env, id, clock)) {
+      await audit(env.DB, { step: "accept", conf: 1, now: clock, status: 200, ids: [id, ...ids] });
+      return true;
+    }
+    return false;
+  } catch {
+    console.error("accepting a subject failed");
+    await audit(env.DB, { step: "accept", conf: 0, now: clock, status: 500, ids: [id, ...ids] });
+    return false;
+  }
+}
+
+/** How many live memories are evidence for a subject. */
+async function liveEvidence(db, id) {
+  const row = await db.prepare("SELECT COUNT(*) AS n FROM links l JOIN memories m ON m.id = l.source_id WHERE l.target_id = ? AND l.link_type = 'about' AND m.deleted_at IS NULL AND m.valid_until IS NULL").bind(id).first();
+  return row?.n ?? 0;
 }
 
 /** Link one more memory to a proposal that waits for a click, under the same guards as the evidence of a new proposal. Returns whether a link was made. */
@@ -250,18 +283,20 @@ export async function proposeFromHint(env, { memoryId, hint, now }) {
   if (!autoOn(env)) return { ok: false, reason: "off" };
   const clean = cleanHint(hint);
   if (!clean) return { ok: false, reason: "bad_hint" };
+  let waiting = 0;
   try {
     // Only the description and the body count, as in the write path: the front matter holds a label and a type, not what the memory says.
     // A memory that already belongs to a subject is left alone. It may belong to a private one, and a link to a new shared card would un-hide it.
     const memory = await env.DB.prepare(
-      "SELECT description, body, origin, (SELECT COUNT(*) FROM subjects WHERE status = 'proposed') AS waiting, EXISTS (SELECT 1 FROM links WHERE source_id = memories.id AND link_type = 'about') AS linked FROM memories WHERE id = ? AND deleted_at IS NULL AND valid_until IS NULL AND status <> 'pending'",
+      "SELECT description, body, origin, (SELECT COUNT(*) FROM subjects WHERE status = 'proposed') AS waiting, EXISTS (SELECT 1 FROM links l JOIN subjects s ON s.id = l.target_id WHERE l.source_id = memories.id AND l.link_type = 'about' AND s.status <> 'retired') AS linked FROM memories WHERE id = ? AND deleted_at IS NULL AND valid_until IS NULL AND status <> 'pending'",
     )
       .bind(memoryId)
       .first();
     if (!memory || !HINT_ORIGINS.includes(memory.origin)) return { ok: false, reason: "bad_memory" };
     if (memory.linked) return { ok: false, reason: "already_linked" };
     if (!mentions([memory.description, memory.body].filter(Boolean).join("\n"), clean.name)) return { ok: false, reason: "not_in_memory" };
-    if (memory.waiting >= MAX_PROPOSED) return { ok: false, reason: "too_many" };
+    // A full queue still takes more evidence for a proposal that waits, and a named thing that will be accepted at once never waits.
+    waiting = memory.waiting;
   } catch {
     return { ok: false, reason: "failed" };
   }
@@ -269,13 +304,22 @@ export async function proposeFromHint(env, { memoryId, hint, now }) {
   try {
     const slug = slugOf(clean.name);
     if (!slug) return { ok: false, reason: "bad_name" };
-    // The same thing as a proposal that already waits: this memory is more evidence for it, not a second proposal.
-    const same = await matchingProposal(env.DB, slug);
+    // A named thing may become a subject with no click, unless a subject in use already answers to a variant of the name: then a
+    // person decides whether it is the same thing, so auto-accept never makes a duplicate.
+    let auto = autoAcceptOn(env) && AUTO_ACCEPT_KINDS.includes(clean.kind);
+    if (auto && (await matchingSubject(env.DB, slug, ["active", "stale"]))) auto = false;
+    // The same thing as a proposal that already waits: this memory is more evidence for it, not a second proposal. A named thing that
+    // waits from before the switch was on (or from a failed accept) is accepted now, once enough live memories name it.
+    const same = await matchingSubject(env.DB, slug, ["proposed"]);
     if (same) {
       if (!(await addEvidence(env.DB, same.id, memoryId, clock()))) return { ok: false, reason: "no_evidence" };
       await audit(env.DB, { step: "propose", conf: 1, now: clock, status: 200, ids: [same.id, memoryId] });
+      if (auto && AUTO_ACCEPT_KINDS.includes(same.kind) && (await liveEvidence(env.DB, same.id)) >= hintMentions(env) && (await autoAccept(env, same.id, [memoryId], clock))) {
+        return { ok: true, merged: same.slug, accepted: same.slug };
+      }
       return { ok: true, merged: same.slug };
     }
+    if (!auto && waiting >= MAX_PROPOSED) return { ok: false, reason: "too_many" };
     // Memories that name a subject are remembered until enough of them have, then the proposal is made with all of them as evidence.
     const today = Math.floor(clock() / DAY_MS);
     const candidates = await readCandidates(env.DB, today);
@@ -285,21 +329,14 @@ export async function proposeFromHint(env, { memoryId, hint, now }) {
       await writeCandidates(env.DB, candidates);
       return { ok: false, reason: "waiting" };
     }
-    const made = await createProposed(env, { name: clean.name, kind: clean.kind, evidence: [...earlier, memoryId].map((id) => ({ id, confidence: 1 })), now });
+    const evidence = [...earlier, memoryId];
+    const made = await createProposed(env, { name: clean.name, kind: clean.kind, evidence: evidence.map((id) => ({ id, confidence: 1 })), now, capped: !auto });
     if (!made.ok) return { ok: false, reason: made.reason };
     delete candidates[slug];
     await writeCandidates(env.DB, candidates).catch(() => {});
-    // A named thing that enough memories name is a subject now, when the person turned that on. A failed accept leaves the proposal waiting for a click.
-    if (autoAcceptOn(env) && AUTO_ACCEPT_KINDS.includes(clean.kind)) {
-      try {
-        if (await acceptProposed(env, made.id, clock)) {
-          await audit(env.DB, { step: "accept", conf: 1, now: clock, status: 200, ids: [made.id] });
-          return { ok: true, accepted: made.slug };
-        }
-      } catch {
-        console.error("accepting a subject failed");
-      }
-    }
+    // A named thing that enough live memories name is a subject now, when the person turned that on. Only links that were made count,
+    // so a remembered mention that was forgotten since does not. A failed accept leaves the proposal waiting for a click.
+    if (auto && made.linked >= hintMentions(env) && (await autoAccept(env, made.id, evidence, clock))) return { ok: true, accepted: made.slug };
     return { ok: true };
   } catch {
     return { ok: false, reason: "failed" };

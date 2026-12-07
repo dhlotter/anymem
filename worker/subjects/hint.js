@@ -11,7 +11,7 @@ export const HINT_ORIGINS = ["capture", "explicit"];
 // Words that name nothing. A subject called "the team" or "work" would collect every memory that mentions them.
 export const GENERIC_NAMES = new Set(
   ("the a an it its this that these those user users thing things stuff project projects work home team teams me my myself mine i you your we us our they them he she him her " +
-    "someone something anyone everyone everything people person company office house car dog cat pet app apps code repo task tasks issue bug topic area none null undefined unknown " +
+    "someone something anyone everyone everything people person company office house car dog cat pet app apps product products asset assets code repo task tasks issue bug topic area none null undefined unknown " +
     "other general misc note notes memory memories assistant today tomorrow yesterday client customer server file files system data example test").split(" "),
 );
 

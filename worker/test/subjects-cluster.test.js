@@ -131,6 +131,27 @@ test("members already linked to a subject, a private one included, are never pul
   for (const id of ids.slice(0, 4)) assert.ok(!evidence.includes(id));
 });
 
+test("a dismissed proposal blocks only its own name, and its evidence can be grouped again", async () => {
+  const app = await clusterApp();
+  const ids = await group(app, { n: 5, topic: "push", tag: "push-notifications" });
+  await indexAll(app);
+  // an old first word proposal that the person dismissed, holding the same memories as evidence
+  const push = await addSubject(app, { slug: "push", kind: "topic", status: "retired" });
+  for (const id of ids) await about(app, id, push);
+  const propose = stubPropose();
+  const { summary } = await runStep(app, clusterStep, { propose });
+  assert.deepEqual(names(propose.calls), ["push-notifications"]);
+  assert.equal(summary.memories, 5, "links to a retired subject hold no memory back");
+  // a subject in use still blocks a group that holds its name as a word
+  const app2 = await clusterApp();
+  await group(app2, { n: 5, topic: "push", tag: "push-notifications" });
+  await indexAll(app2);
+  await addSubject(app2, { slug: "push", kind: "topic" });
+  const again = stubPropose();
+  await runStep(app2, clusterStep, { propose: again });
+  assert.equal(again.calls.length, 0);
+});
+
 // ------------------------------------------------------------------ the limits
 
 test("at most 3 proposals a night, the biggest groups first, and the rest wait", async () => {
