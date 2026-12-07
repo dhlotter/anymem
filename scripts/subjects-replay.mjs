@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Replays recent memories through subject assignment and shows what it WOULD link. Nothing is written to the store.
+// Replays recent memories through subject assignment and shows what it WOULD link. Without --apply nothing is written to the store.
 // It walks GET /admin/subjects/assign-preview a few memories at a time, prints a summary, and saves a random sample of the
 // would-be links to a file, so a person can read them and say how many are wrong before SUBJECTS_AUTO is switched on.
 //
@@ -7,8 +7,10 @@
 //   node scripts/subjects-replay.mjs --days 30 --sample links.tsv  the last 30 days
 //   node scripts/subjects-replay.mjs --days 3650 --apply           make the links, for memories saved before their subject existed
 //
-// --apply walks POST /admin/subjects/assign-apply instead and makes the links, the same ones a new write would get. It needs
-// SUBJECTS and SUBJECTS_AUTO on. Run it without --apply first and read the sample. A second run adds nothing.
+// --apply walks POST /admin/subjects/assign-apply instead and makes the links the preview shows. It needs SUBJECTS and SUBJECTS_AUTO
+// on. It never links a private subject: link an old memory to one by hand. Run it without --apply first and read the sample. Both
+// send the walk's start time, so votes count only links from before it and a second run adds nothing. A walk that stops early prints
+// its cursor, and --cursor CURSOR resumes it.
 //
 // The sample file has one link a line, tab separated: memory name, snippet, subject slug, confidence, how.
 // The snippets are memory text, so keep the file out of any repository.
@@ -45,16 +47,16 @@ export const sampleLine = (l) => [l.name, l.snippet, l.slug, l.confidence, l.how
  * @param {{url: string, headers: Record<string, string>, days?: number, apply?: boolean, fetchFn?: typeof fetch, random?: () => number, out?: (line: string) => void}} args
  * @returns {Promise<{seen: number, linking: number, links: number, ambiguous: number, failed: number, sample: string[]}>}
  */
-export async function run({ url, headers, days = 7, apply = false, fetchFn = fetch, random = Math.random, out = console.log }) {
+export async function run({ url, headers, days = 7, apply = false, cursor: from = "", fetchFn = fetch, random = Math.random, out = console.log, start = Date.now() }) {
   const route = apply ? "/admin/subjects/assign-apply" : "/admin/subjects/assign-preview";
   const method = apply ? "POST" : "GET";
   const base = url.replace(/\/+$/, "");
   const total = { seen: 0, linking: 0, links: 0, ambiguous: 0, failed: 0 };
   const wouldLink = [];
-  let cursor = "";
+  let cursor = from;
   let pages = 0;
   do {
-    const r = await call(fetchFn, base, headers, `${route}?days=${days}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, method);
+    const r = await call(fetchFn, base, headers, `${route}?days=${days}&limit=4&before=${start}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, method);
     if (r.status !== 200) throw new Error(`${method} ${route} answered ${r.status} ${r.body?.code ?? r.body?.error ?? ""}`.trim());
     for (const m of r.body.memories ?? []) {
       total.seen++;
@@ -65,36 +67,37 @@ export async function run({ url, headers, days = 7, apply = false, fetchFn = fet
       for (const l of m.links) wouldLink.push({ name: m.name ?? "", snippet: m.snippet, slug: l.slug, confidence: l.confidence, how: l.how });
     }
     cursor = r.body.next_cursor ?? "";
-    if (++pages > MAX_PAGES) throw new Error("The preview did not end after 5000 pages, so it was stopped.");
+    if (++pages > MAX_PAGES && cursor) throw new Error(`${route} did not end after ${MAX_PAGES} pages, so it was stopped. Resume with --cursor ${cursor}`);
   } while (cursor);
   out(`${total.seen} memories seen in the last ${days} days`);
   out(apply ? `${total.linking} linked, ${total.links} links made` : `${total.linking} would link, ${total.links} links in all`);
-  out(`${total.ambiguous} have an ambiguous name and would link to neither`);
+  out(`${total.ambiguous} have an ambiguous name and ${apply ? "were linked" : "would link"} to neither`);
   if (total.failed) out(`${total.failed} could not be checked`);
   return { ...total, sample: sampleOf(wouldLink, SAMPLE_SIZE, random).map(sampleLine) };
 }
 
 function parseArgs(args) {
-  const opts = { days: 7, sample: "", apply: false };
+  const opts = { days: 7, sample: "", apply: false, cursor: "" };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--apply") opts.apply = true;
-    else if (a === "--days" || a === "--sample") {
+    else if (a === "--days" || a === "--sample" || a === "--cursor") {
       const v = args[++i];
       if (v === undefined) throw new Error(`${a} needs a value.`);
       if (a === "--sample") opts.sample = v;
+      else if (a === "--cursor") opts.cursor = v;
       else {
         if (!/^\d{1,4}$/.test(v) || Number(v) < 1 || Number(v) > 3650) throw new Error("--days must be a whole number from 1 to 3650.");
         opts.days = Number(v);
       }
-    } else throw new Error(`Unknown argument ${a}. The options are --days N, --sample FILE and --apply.`);
+    } else throw new Error(`Unknown argument ${a}. The options are --days N, --sample FILE, --cursor CURSOR and --apply.`);
   }
   if (!opts.sample && !opts.apply) throw new Error("Name the file for the sample of would-be links with --sample FILE.");
   return opts;
 }
 
 async function main(argv, env) {
-  const { days, sample, apply } = parseArgs(argv.slice(2));
+  const { days, sample, apply, cursor } = parseArgs(argv.slice(2));
   if (!env.ANYMEM_URL || !env.ANYMEM_TOKEN) throw new Error("Set ANYMEM_URL and ANYMEM_TOKEN (the admin token) in the environment.");
   const problem = urlProblem(env.ANYMEM_URL);
   if (problem) throw new Error(`ANYMEM_URL is refused: ${problem}.`);
@@ -103,7 +106,7 @@ async function main(argv, env) {
     headers["cf-access-client-id"] = env.ANYMEM_ACCESS_CLIENT_ID;
     headers["cf-access-client-secret"] = env.ANYMEM_ACCESS_CLIENT_SECRET ?? "";
   }
-  const result = await run({ url: env.ANYMEM_URL, headers, days, apply });
+  const result = await run({ url: env.ANYMEM_URL, headers, days, apply, cursor });
   if (sample) {
     writeFileSync(sample, result.sample.map((l) => `${l}\n`).join(""));
     console.log(`${result.sample.length} ${apply ? "links made" : "would-be links"} written to ${sample}`);

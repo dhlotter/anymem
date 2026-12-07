@@ -681,3 +681,16 @@ test("RESTORE PROOF: back up a populated store, restore into an empty one, compa
   const [x, y] = await Promise.all([source.call("/recall?query=one+two+three&topK=5"), empty.call("/recall?query=one+two+three&topK=5")]);
   assert.deepEqual(y.json.results.map((r) => r.id), x.json.results.map((r) => r.id));
 });
+
+test("a product subject round trips, and a backup from a newer schema is refused before anything is written", async () => {
+  const app = await createApp();
+  const mk = (id) => ({ id, content: `text ${id}`, content_hash: id, origin: "system", valid_from: 1, created_at: 1, updated_at: 1, tags: ["subject"] });
+  const subjects = [{ id: "m1", slug: "fieldnotes", kind: "product", status: "active", scope: "private", fields: '{"notes_at":"/vault/fieldnotes.md"}', aliases: "[]", created_at: 2, updated_at: 3 }];
+  const [reply] = await restore(app, { format: 2, schema_version: SCHEMA, entries: [mk("m1")], subjects });
+  assert.deepEqual([reply.subjects, reply.errors], [1, []]);
+  assert.deepEqual((await rows(app, "SELECT kind, scope, fields FROM subjects")).map((r) => ({ ...r })), [{ kind: "product", scope: "private", fields: '{"notes_at":"/vault/fieldnotes.md"}' }]);
+  const fresh = await createApp();
+  const res = await fresh.call("/import", { method: "POST", body: { format: 2, schema_version: SCHEMA + 1, entries: [mk("m1")], subjects } });
+  assert.deepEqual([res.status, res.json.code], [409, "schema_newer"]);
+  assert.equal((await rows(fresh, "SELECT COUNT(*) AS n FROM memories"))[0].n, 0);
+});

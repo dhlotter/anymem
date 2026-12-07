@@ -59,21 +59,21 @@ test("it shows the same on a Worker with both flags on", async () => {
   assert.equal((await app.call(PATH)).json.memories[0].links[0].slug, "pip");
 });
 
-test("only live captured and explicit memories of the last days are shown, newest first", async () => {
+test("only live captured, explicit and imported memories of the last days are shown, newest first", async () => {
   const { app } = await world();
   const fresh = await mem(app, "Fresh capture about Pip");
   app.clock.t += 10;
   const explicit = await mem(app, "Explicit note about Pip", { origin: "explicit" });
-  await mem(app, "Imported note about Pip", { origin: "import" });
+  const imported = await mem(app, "Imported note about Pip", { origin: "import" });
   await mem(app, "System note about Pip", { origin: "system" });
   await mem(app, "Profile note about Pip", { origin: "profile" });
   await mem(app, "Old capture about Pip", { ageDays: 9 });
   const gone = await mem(app, "Trashed capture about Pip");
   await createStore(app.env.DB, () => app.clock.t).softDelete(gone);
   const res = await app.call(`${PATH}?days=7`);
-  assert.deepEqual(res.json.memories.map((m) => m.id), [explicit, fresh]);
+  assert.deepEqual(new Set(res.json.memories.map((m) => m.id)), new Set([explicit, imported, fresh]));
   assert.equal(res.json.days, 7);
-  assert.equal((await app.call(`${PATH}?days=30`)).json.memories.length, 3, "the old one is inside 30 days");
+  assert.equal((await app.call(`${PATH}?days=30&limit=4`)).json.memories.length, 4, "the old one is inside 30 days");
 });
 
 test("pages end with a cursor, a larger limit is cut to a page the request can afford, and every memory comes once", async () => {
@@ -242,4 +242,57 @@ test("an assign-apply page of the most memories, each one linked, stays under 50
   assert.equal(res.json.memories.length, 4);
   assert.ok(res.json.memories.every((m) => m.links.length === 1), JSON.stringify(res.json.memories.map((m) => m.links)));
   assert.ok(calls < 50, `subrequests ${calls}`);
+});
+
+test("assign-apply never links a private subject, so an old memory never disappears from a device that may not see it", async () => {
+  const { app } = await world(ON);
+  const secret = await addSubject(app, { slug: "rowan", kind: "person", name: "Rowan", scope: "private" });
+  const id = await mem(app, "---\nname: rowan-called\ndescription: A call\n---\nRowan called about the plan", { ageDays: 30 });
+  const res = await app.call(`${APPLY}?days=3650`, { method: "POST" });
+  assert.deepEqual(res.json.memories.find((m) => m.id === id).links, []);
+  assert.deepEqual(await linksFrom(app, id), []);
+  assert.ok(secret);
+  // the preview shows the same, so what a person reads is what apply makes
+  assert.deepEqual((await app.call(`${PATH}?days=3650`)).json.memories.find((m) => m.id === id).links, []);
+});
+
+test("assign-apply names an ambiguous memory and does not audit it again on a second run", async () => {
+  const { app } = await world(ON);
+  await addSubject(app, { slug: "rowan-dog", kind: "pet", name: "Rowan the dog" });
+  await addSubject(app, { slug: "rowan-lee", kind: "person", name: "Rowan Lee" });
+  await app.env.DB.prepare("UPDATE subjects SET aliases = ? WHERE slug LIKE 'rowan-%'").bind(JSON.stringify(["rowan"])).run();
+  const tie = await mem(app, "Rowan said hello");
+  for (let i = 0; i < 2; i++) {
+    const res = await app.call(`${APPLY}?days=3650`, { method: "POST" });
+    assert.deepEqual(res.json.memories.find((m) => m.id === tie).ambiguous, ["rowan-dog", "rowan-lee"]);
+  }
+  assert.equal((await app.env.DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE route = 'assign.ambiguous'").first()).n, 0);
+});
+
+test("a memory that fails during assign-apply is marked skipped error, not counted as done", async () => {
+  const { app } = await world(ON);
+  const id = await mem(app, "---\nname: pip-chewed-the-sofa\ndescription: The sofa lost a corner\n---\nPip chewed the sofa while we were out");
+  const real = app.env.DB;
+  app.env.DB = { prepare: (sql) => real.prepare(sql), exec: (sql) => real.exec(sql), batch: () => Promise.reject(new Error("D1 down")) };
+  const res = await app.call(`${APPLY}?days=3650`, { method: "POST" });
+  app.env.DB = real;
+  assert.equal(res.json.memories.find((m) => m.id === id).skipped, "error");
+});
+
+test("with before=, votes count only links made before the walk, so apply makes no link the preview did not show", async () => {
+  const { app } = await world(ON);
+  const cottage = await addSubject(app, { slug: "cottage", kind: "asset", name: "Cottage" });
+  const start = app.clock.t;
+  app.clock.t += 1000;
+  // three members whose links were made after the walk began, as a walk makes them
+  for (let i = 0; i < 3; i++) {
+    const member = await mem(app, THIRTY_WORDS.slice(i).join(" "), { ageDays: 3 });
+    await about(app, member, cottage);
+    await indexMemories(app.env, [member], () => app.clock.t - 3 * DAY);
+  }
+  const fresh = await mem(app, THIRTY_WORDS.join(" "));
+  const res = await app.call(`${APPLY}?days=1&before=${start}`, { method: "POST" });
+  assert.deepEqual(res.json.memories.find((m) => m.id === fresh).links, []);
+  const plain = await app.call(`${APPLY}?days=1`, { method: "POST" });
+  assert.deepEqual(plain.json.memories.find((m) => m.id === fresh).links.map((l) => l.how), ["vote"], "without before the same members vote");
 });

@@ -65,11 +65,13 @@ function termsOf(row) {
  * Decide the subjects of one memory. Reads only. dry is accepted so a caller can say it in the call, the result is the same.
  * A device that may not see private subjects (actor) is never given one, so a capture cannot find out that a private
  * subject exists by seeing its own memory disappear. The neighbours must already be cut to the ones the writer may see.
+ * sharedOnly leaves private subjects out for any writer: the backfill does not know which device wrote an old memory.
+ * votesBefore counts only the memberships made before that time, so a backfill walk is not steered by the links it made itself.
  * @param {{DB: any}} env
- * @param {{id: string, content: string, name?: string, neighbours?: {id: string, similarity: number}[], origin?: string | null, actor?: {kind: string, id: string}, now?: () => number, dry?: boolean}} f
+ * @param {{id: string, content: string, name?: string, neighbours?: {id: string, similarity: number}[], origin?: string | null, actor?: {kind: string, id: string}, now?: () => number, dry?: boolean, sharedOnly?: boolean, votesBefore?: number}} f
  * @returns {Promise<Assignment>}
  */
-export async function assignMemory(env, { id, content, name = "", neighbours = [], origin = null, actor }) {
+export async function assignMemory(env, { id, content, name = "", neighbours = [], origin = null, actor, sharedOnly = false, votesBefore }) {
   const out = { links: [], ambiguous: [], ambiguous_ids: [], private_ids: [], skipped: null };
   if (origin && NOT_ASSIGNED_ORIGINS.includes(origin)) return { ...out, skipped: "origin" };
   const text = fold(String(content ?? "").slice(0, MAX_TEXT_CHARS));
@@ -80,8 +82,9 @@ export async function assignMemory(env, { id, content, name = "", neighbours = [
   const closed = actor?.kind === "device";
   const { results: rows } = await env.DB.prepare(
     `SELECT s.id, s.slug, s.kind, s.scope, s.aliases, m.description FROM subjects s JOIN memories m ON m.id = s.id
-     WHERE s.status IN ('active', 'stale') AND m.deleted_at IS NULL${closed ? ` AND (s.scope = 'shared' OR ${SEES_PRIVATE_SQL})` : ""} ORDER BY s.id LIMIT ${MAX_SUBJECTS}`,
-  ).bind(...(closed ? [actor.id] : [])).all();
+     WHERE s.status IN ('active', 'stale') AND m.deleted_at IS NULL${sharedOnly ? " AND s.scope = 'shared'" : closed ? ` AND (s.scope = 'shared' OR ${SEES_PRIVATE_SQL})` : ""}
+     ORDER BY s.scope = 'private' DESC, s.id LIMIT ${MAX_SUBJECTS}`,
+  ).bind(...(closed && !sharedOnly ? [actor.id] : [])).all();
   if (!rows.length) return { ...out, skipped: "no_subjects" };
   const subjects = new Map(rows.map((r) => [r.id, r]));
   if (subjects.has(id)) return { ...out, skipped: "card" };
@@ -121,7 +124,10 @@ export async function assignMemory(env, { id, content, name = "", neighbours = [
   const votes = new Map(); // subject id to {n, best}
   const near = neighbours.filter((n) => n.id !== id).slice(0, VOTE_WINDOW);
   if (near.length >= MIN_CORROBORATION) {
-    const { results: member } = await env.DB.prepare("SELECT source_id, target_id FROM links WHERE link_type = 'about' AND source_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(near.map((n) => n.id))).all();
+    const before = Number.isFinite(votesBefore) ? " AND created_at < ?" : "";
+    const { results: member } = await env.DB.prepare(`SELECT source_id, target_id FROM links WHERE link_type = 'about' AND source_id IN (SELECT value FROM json_each(?))${before}`)
+      .bind(JSON.stringify(near.map((n) => n.id)), ...(before ? [votesBefore] : []))
+      .all();
     for (const n of near) {
       for (const m of member) {
         if (m.source_id !== n.id || !subjects.has(m.target_id)) continue;

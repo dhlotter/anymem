@@ -1,7 +1,10 @@
 // GET /admin/subjects/assign-preview. Shows the links assignment WOULD make for recent memories, and writes nothing.
 // It works whatever SUBJECTS and SUBJECTS_AUTO say, so a person can see what switching them on would do before doing it.
-// POST /admin/subjects/assign-apply walks the same pages and makes those links, the way a new write makes them. It is how memories
-// saved before a subject existed join it. It needs SUBJECTS and SUBJECTS_AUTO on, proposes nothing, and a second run adds nothing.
+// POST /admin/subjects/assign-apply walks the same pages and makes those links, the way a new write makes them, with two differences:
+// it never links a private subject (it cannot tell which device wrote an old memory, and a private link would hide the memory from a
+// device that may not see private subjects), and with before= it counts as neighbour votes only the links made before the walk began,
+// so it makes the links the preview showed and a second walk adds nothing. It is how memories saved before a subject existed join it.
+// It needs SUBJECTS and SUBJECTS_AUTO on and proposes nothing.
 // A page is small because each memory costs about eight subrequests (four to find its neighbours, one to drop cards, three
 // to decide), and a request may make 50 on the free plan.
 import { createCounters } from "../counters.js";
@@ -16,7 +19,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const PAGE_DEFAULT = 3;
 export const PAGE_MAX = 4;
 const SNIPPET_CHARS = 160;
-const ORIGINS = ["capture", "explicit"];
+const ORIGINS = ["capture", "explicit", "import"];
 const CURSOR = /^(\d{1,16}):([\w-]{1,64})$/;
 
 const snippetOf = (body) => {
@@ -32,7 +35,10 @@ const snippetOf = (body) => {
  */
 export const assignPreview = (c) => assignPage(c, false);
 
-/** POST /admin/subjects/assign-apply?days=3650&cursor=&limit=3. The same pages and reply as the preview, and links shows the links that were made. */
+/**
+ * POST /admin/subjects/assign-apply?days=3650&cursor=&limit=3&before=MS. The same pages and reply as the preview: links shows the links
+ * that were made, and skipped is "error" when the memory failed, so the caller can count it and run again.
+ */
 export async function assignApply(c) {
   if (!autoOn(c.env)) throw conflict("Linking is off. Set SUBJECTS and SUBJECTS_AUTO to on first.", "subjects_off");
   const counters = createCounters(c.env.DB, c.now);
@@ -51,6 +57,8 @@ async function assignPage({ env, url, now, memoryIds }, apply, counters) {
   const cursor = raw ? CURSOR.exec(raw) : null;
   if (raw && !cursor) throw badRequest("cursor is not one this route gave out.");
   const since = now() - days * DAY_MS;
+  // The walk's start, sent on every page, so votes ignore links the walk itself made. The preview takes it too, so both decide alike.
+  const before = url.searchParams.has("before") ? intParam(url, "before", { min: 1, max: Number.MAX_SAFE_INTEGER, fallback: now() }) : undefined;
   const { results } = await env.DB.prepare(
     `SELECT id, name, description, body, project, created_at FROM memories
      WHERE ${LIVE} AND origin IN (${ORIGINS.map(() => "?").join(", ")}) AND created_at >= ?${cursor ? " AND (created_at < ? OR (created_at = ? AND id < ?))" : ""}
@@ -67,11 +75,12 @@ async function assignPage({ env, url, now, memoryIds }, apply, counters) {
       const neighbours = await withoutCards(env, found.filter((n) => n.id !== m.id));
       const content = [m.description, m.body].filter(Boolean).join("\n");
       if (apply) {
-        // The admin is the writer, so a private subject may be linked, the same as a memory the admin saves now.
-        const made = await afterSubjects(env, { id: m.id, content, name: m.name ?? "", neighbours, origin: "capture", actor: { kind: "admin", id: "admin" }, now, counters });
-        entry.links = made.map((l) => ({ slug: l.slug, confidence: l.confidence, how: l.how }));
+        const done = await afterSubjects(env, { id: m.id, content, name: m.name ?? "", neighbours, origin: "capture", actor: { kind: "admin", id: "admin" }, now, counters, backfill: { votesBefore: before } });
+        entry.links = done.made.map((l) => ({ slug: l.slug, confidence: l.confidence, how: l.how }));
+        entry.ambiguous = done.ambiguous;
+        if (done.failed) entry.skipped = "error";
       } else {
-        const result = await assignMemory(env, { id: m.id, content, name: m.name ?? "", neighbours, origin: "capture", now, dry: true });
+        const result = await assignMemory(env, { id: m.id, content, name: m.name ?? "", neighbours, origin: "capture", now, dry: true, sharedOnly: true, votesBefore: before });
         entry.links = result.links.map((l) => ({ slug: l.slug, confidence: l.confidence, how: l.how }));
         entry.ambiguous = result.ambiguous;
         entry.skipped = result.skipped;

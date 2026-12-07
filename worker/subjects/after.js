@@ -32,7 +32,7 @@ const linkStatement = (env, ts, memoryId, l) =>
     .prepare(
       `INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence)
        SELECT ?, ?, 'about', ?, 'system', ?
-       WHERE EXISTS (SELECT 1 FROM memories WHERE id = ? AND deleted_at IS NULL) AND EXISTS (SELECT 1 FROM memories WHERE id = ? AND deleted_at IS NULL)
+       WHERE EXISTS (SELECT 1 FROM memories WHERE id = ? AND deleted_at IS NULL AND valid_until IS NULL) AND EXISTS (SELECT 1 FROM memories WHERE id = ? AND deleted_at IS NULL)
          AND NOT EXISTS (SELECT 1 FROM link_rejections WHERE source_id = ? AND target_id = ? AND link_type = 'about')
          AND (EXISTS (SELECT 1 FROM subjects WHERE id = ? AND scope = 'private')
               OR NOT EXISTS (SELECT 1 FROM links x JOIN subjects p ON p.id = x.target_id WHERE x.source_id = ? AND x.link_type = 'about' AND p.scope = 'private'))`,
@@ -51,15 +51,18 @@ const confText = (c) => (Number.isInteger(c) ? c.toFixed(1) : String(c));
 
 /**
  * @param {{DB: any}} env
- * @param {{id: string, content: string, neighbours?: {id: string, similarity: number}[], hint?: {name: string, kind: string}, actor?: {kind: string, id: string}, origin?: string, now: () => number, counters: {bump: (name: string, n?: number) => void}, propose?: Function}} f
- * propose replaces the proposal step, for tests.
- * @returns {Promise<{subject_id: string, slug: string, confidence: number, how: string}[]>} the links made, empty when none were or the step is off
+ * @param {{id: string, content: string, neighbours?: {id: string, similarity: number}[], hint?: {name: string, kind: string}, actor?: {kind: string, id: string}, origin?: string, now: () => number, counters: {bump: (name: string, n?: number) => void}, propose?: Function, backfill?: {votesBefore?: number}}} f
+ * propose replaces the proposal step, for tests. backfill is set by the backfill route: private subjects are left out (it does not
+ * know which device wrote an old memory), votes count only links from before the walk began, and an ambiguous name is reported to the
+ * caller instead of audited again on every run.
+ * @returns {Promise<{made: {subject_id: string, slug: string, confidence: number, how: string}[], ambiguous: string[], failed: boolean}>}
  */
-export async function afterSubjects(env, { id, content, name, neighbours = [], hint, actor, origin, now, counters, propose }) {
-  const made = [];
-  if (!autoOn(env)) return made;
+export async function afterSubjects(env, { id, content, name, neighbours = [], hint, actor, origin, now, counters, propose, backfill }) {
+  const out = { made: [], ambiguous: [], failed: false };
+  if (!autoOn(env)) return out;
   try {
-    const found = await assignMemory(env, { id, content, name, neighbours, origin, actor });
+    const found = await assignMemory(env, { id, content, name, neighbours, origin, actor, sharedOnly: Boolean(backfill), votesBefore: backfill?.votesBefore });
+    out.ambiguous = found.ambiguous;
     // The links and their audit rows go in one batch, so a failure leaves neither, and a link that was not made leaves no row.
     const ts = now();
     const statements = [];
@@ -67,7 +70,7 @@ export async function afterSubjects(env, { id, content, name, neighbours = [], h
       statements.push(linkStatement(env, ts, id, l));
       statements.push(systemAudit(env, ts, "assign", "assign.link", `how:${l.how}.conf:${confText(l.confidence)}`, [id, l.subject_id], 200, { ifChanged: true }));
     }
-    if (found.ambiguous.length) {
+    if (found.ambiguous.length && !backfill) {
       statements.push(systemAudit(env, ts, "assign", "assign.ambiguous", `how:ambiguous.n:${found.ambiguous.length}`, [id, ...found.ambiguous_ids]));
     }
     let assigned = 0;
@@ -78,13 +81,15 @@ export async function afterSubjects(env, { id, content, name, neighbours = [], h
       const done = await env.DB.batch(statements);
       // A link that was decided but not made lost a race (the card went, a person said no, a private link appeared), so it counts as failed.
       for (let i = 0; i < found.links.length; i++) {
-        if (done[i * 2].meta.changes > 0) (assigned++, made.push(found.links[i]));
-        else counters.bump("subjects.failed");
+        if (done[i * 2].meta.changes > 0) {
+          assigned++;
+          out.made.push(found.links[i]);
+        } else counters.bump("subjects.failed");
       }
       if (assigned) counters.bump("subjects.assigned", assigned);
       // The shared briefs that cite a memory that is now private go at once.
       if (found.private_ids.length) await clearCiting(env, { ids: [id], now, sharedOnly: true, why: "member.private" });
-      if (found.ambiguous.length) counters.bump("subjects.ambiguous");
+      if (found.ambiguous.length && !backfill) counters.bump("subjects.ambiguous");
     }
     // A hint proposes a new subject only when the memory was linked to nothing. A device that may not see private subjects never proposes:
     // whether the name "exists" or not would tell it whether a private subject has that name. The proposal step also leaves a memory alone
@@ -93,8 +98,9 @@ export async function afterSubjects(env, { id, content, name, neighbours = [], h
       await (propose ?? proposeFromHint)(env, { memoryId: id, hint, now });
     }
   } catch {
+    out.failed = true;
     counters.bump("subjects.failed");
     console.error("subject assignment failed");
   }
-  return made;
+  return out;
 }
