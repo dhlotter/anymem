@@ -186,6 +186,29 @@ test("the write step itself refuses a shared link when a person made the memory 
   assert.equal((await real.prepare("SELECT COUNT(*) AS n FROM audit WHERE route = 'assign.link'").first()).n, 0, "and no row says it was made");
 });
 
+test("a memory already at three shared subjects still gets the private subject its new text names, and sheds the shared ones", async () => {
+  const app = await createApp({ env: ON });
+  const pip = await addSubject(app, { slug: "pip", kind: "pet", name: "Pip", scope: "private" });
+  await app.env.DB.prepare("UPDATE subjects SET aliases = ? WHERE id = ?").bind(JSON.stringify(["Pipkin"]), pip).run();
+  const shared = [];
+  for (const slug of ["garden", "cottage", "boat"]) shared.push(await addSubject(app, { slug, kind: "area", name: slug }));
+  const id = await plain(app, "Notes from the weekend.");
+  const store = createStore(app.env.DB, () => app.clock.t);
+  for (const s of shared) await store.link(id, s, "about", { madeBy: "system", confidence: 1 });
+  await afterSubjects(app.env, { id, content: "Pipkin went to the vet on Saturday.", name: "vet-visit", neighbours: [], now, counters: createCounters(app.env.DB, now) });
+  const rows = (await app.env.DB.prepare("SELECT target_id FROM links WHERE source_id = ? AND link_type = 'about'").bind(id).all()).results.map((r) => r.target_id);
+  assert.deepEqual(rows, [pip]);
+});
+
+test("about links to ordinary memories do not use up the three subject places", async () => {
+  const app = await createApp({ env: ON });
+  const garden = await addSubject(app, { slug: "garden", kind: "area", name: "Garden" });
+  const id = await plain(app, "Notes from the weekend.");
+  for (let i = 0; i < 3; i++) await about(app, id, await plain(app, `Ordinary note ${i} with no subject.`));
+  const found = await assignMemory(app.env, { id, content: "We sat in the garden all day.", name: "garden-day" });
+  assert.deepEqual(found.links.map((l) => l.subject_id), [garden]);
+});
+
 // ---------------------------------------------------------------- S8: the links and their audit rows are one batch
 
 test("every system link and its audit row are written in one batch, and a failing audit write leaves no link", async () => {

@@ -773,6 +773,27 @@ test("a named thing past a full queue that cannot be accepted at once is taken b
   assert.equal((await rows(app, "SELECT COUNT(*) AS n FROM memories WHERE origin = 'system' AND deleted_at IS NULL"))[0].n, MAX_PROPOSED, "its card is in the trash");
 });
 
+test("a proposal accepted a moment before it is taken back keeps its card out of the trash", async () => {
+  const app = await createApp({ env: { ...DEFAULT_ON, SUBJECTS_AUTO_ACCEPT: "on" } });
+  const first = (await put(app, "Pip is my dog, a small brown beagle who hates thunder.", { subject: PIP_HINT })).json.id;
+  const id = (await put(app, "A note for the evidence.")).json.id;
+  for (let i = 0; i < MAX_PROPOSED; i++) assert.equal((await createProposed(app.env, { name: `Topic number ${"abcdefghijklmnopqrstuvwxyz"[i % 26]}${"abcdefghijklmnopqrstuvwxyz"[Math.floor(i / 26)]}`, kind: "topic", evidence: [{ id, confidence: 1 }], now: clock(app), step: "cluster" })).ok, true);
+  assert.equal((await post(app, "/forget", { id: first })).status, 200);
+  const second = (await put(app, "Pip needs a walk before the rain starts, the beagle gets restless.")).json.id;
+  // Another request accepts the proposal between the failed auto accept and the take back.
+  const real = app.env.DB;
+  const racing = Object.create(real);
+  racing.prepare = (sql) => {
+    const st = real.prepare(sql);
+    if (!/^DELETE FROM subjects WHERE id = \? AND status = 'proposed'/.test(sql)) return st;
+    return { bind: (...a) => ({ run: async () => (await real.prepare("UPDATE subjects SET status = 'active' WHERE id = ?").bind(a[0]).run(), st.bind(...a).run()) }) };
+  };
+  await proposeFromHint({ ...app.env, DB: racing }, { memoryId: second, hint: PIP_HINT, now: clock(app) });
+  const [pip] = await rows(app, "SELECT id, status FROM subjects WHERE slug = 'pip'");
+  assert.equal(pip.status, "active");
+  assert.equal((await cardOf(app, pip.id)).deleted_at, null, "the accepted card is not in the trash");
+});
+
 test("a remembered mention that was superseded since is not linked and does not count toward an accept", async () => {
   const app = await createApp({ env: { ...DEFAULT_ON, SUBJECTS_HINT_MENTIONS: "2", SUBJECTS_AUTO_ACCEPT: "on" } });
   const a = (await put(app, "Pip is my dog, a small brown beagle who hates thunder.", { subject: PIP_HINT })).json.id;

@@ -155,7 +155,11 @@ export function createStore(db, now = Date.now) {
       return toEntry(cur.row, cur.tags);
     }
     const columns = [...Object.keys(set), "updated_at"];
+    // The revision is checked again inside the batch, so a change that lands between the read and this write (a clear of a brief) is never
+    // written over. A row that moved on gets a NULL updated_at, which NOT NULL refuses, and the whole batch rolls back.
+    const guard = ifUpdatedAt !== undefined ? [db.prepare("UPDATE memories SET updated_at = CASE WHEN updated_at = ? THEN updated_at ELSE NULL END WHERE id = ?").bind(ifUpdatedAt, id)] : [];
     const statements = [
+      ...guard,
       db.prepare("INSERT INTO memory_versions (memory_id, seq, snapshot, reason, created_at) VALUES (?, ?, ?, ?, ?)").bind(id, cur.seq + 1, JSON.stringify(snapshotOf(cur)), reason, at),
       db.prepare(`UPDATE memories SET ${columns.map((c) => `${c} = ?`).join(", ")} WHERE id = ?`).bind(...Object.values(set), at, id),
     ];
@@ -170,6 +174,7 @@ export function createStore(db, now = Date.now) {
       await db.batch(statements);
     } catch (err) {
       if (/UNIQUE constraint failed: memory_versions/.test(String(err?.message))) throw conflict("Another change landed first. Read the memory again and retry.", "lost_race");
+      if (/NOT NULL constraint failed: memories\.updated_at/.test(String(err?.message))) throw conflict("The memory changed since you read it. Read it again and retry.", "stale_update");
       throw err;
     }
     if (quiet) return null;

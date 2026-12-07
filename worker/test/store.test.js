@@ -96,6 +96,22 @@ test("compare and set refuses a stale if_updated_at with a 409", async () => {
   assert.equal((await store.update({ id: m.id, content: "v3", ifUpdatedAt: u.updated_at })).content, "v3");
 });
 
+test("a change that lands between the revision check and the write is refused as stale and the content stays", async () => {
+  const { add, store, db } = await newStore();
+  const m = await add("before");
+  const batch = db.batch.bind(db);
+  // The read is a batch too, so the change lands only before the batch that writes, after the revision was checked.
+  db.batch = async (statements) => {
+    if (!statements.some((s) => /INTO memory_versions/.test(s.sql))) return batch(statements);
+    db.batch = batch;
+    await db.prepare("UPDATE memories SET updated_at = updated_at + 1 WHERE id = ?").bind(m.id).run();
+    return batch(statements);
+  };
+  await rejects(store.update({ id: m.id, content: "after", ifUpdatedAt: m.updated_at }), 409, "stale_update");
+  assert.equal((await store.get(m.id)).content, "before");
+  assert.equal((await store.history(m.id)).length, 0);
+});
+
 test("two racing updates with the same if_updated_at, exactly one wins", async () => {
   const { add, store, db } = await newStore();
   const m = await add("base");

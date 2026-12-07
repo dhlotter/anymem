@@ -71,8 +71,9 @@ async function audit(db, { step, conf, now, status, ids }) {
 
 /** Take back a proposal that still waits: no subject row, the card in the trash, so the slug is free again. Never throws. */
 async function dropProposal(db, id, clock, memories = createStore(db, clock)) {
-  await db.prepare("DELETE FROM subjects WHERE id = ? AND status = 'proposed'").bind(id).run().catch(() => {});
-  await memories.softDelete(id).catch(() => {});
+  // The card goes only when the waiting row did. A proposal another request accepted or dismissed a moment ago keeps its card.
+  const gone = await db.prepare("DELETE FROM subjects WHERE id = ? AND status = 'proposed'").bind(id).run().catch(() => null);
+  if (gone?.meta?.changes) await memories.softDelete(id).catch(() => {});
 }
 
 /**

@@ -24,7 +24,10 @@ Subjects do more of the work: they group by themselves, old memories join them, 
     7. The model never sees `notes_at`, and the Notes line keeps the spaces of a path.
     8. A section the model sends as an object drops that line, not the whole brief.
     9. The backfill rechecks that a subject is still shared as it links, never links a memory to more than 3 subjects in all, and uses the Worker's clock when the caller's runs ahead. A stopped walk prints `--before START --cursor CURSOR`, on any failure.
-    10. `migrate_v1_to_v2.py load` sends subjects, link rejections and the schema version, so a restore keeps private subjects and an older Worker refuses a newer backup.
+    10. A memory edit made with a revision (a subject edit, a brief build) checks that revision again inside its write, so a clear that lands in between is never written over.
+    11. The 3 subject cap counts only links to subjects, and when a memory turns private only its private links, so a memory never misses the private subject its new text names.
+    12. A proposal taken back after a full queue keeps its card when another request accepted it a moment before.
+    13. `migrate_v1_to_v2.py load` sends subjects, link rejections and the schema version, so a restore keeps private subjects and an older Worker refuses a newer backup.
 
 ## [2.3.1] 2026-11-21
 
