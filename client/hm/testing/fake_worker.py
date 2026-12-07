@@ -56,9 +56,12 @@ class FakeWorker:
 
 
 KINDS = ("person", "pet", "asset", "product", "project", "area", "topic")
-FIELD_KEYS = {"person": ("relationship", "known_as", "work", "contact", "birthday", "notes_at"), "pet": ("name", "species", "breed", "born", "vet", "status", "health_note", "notes_at"),
-              "asset": ("type", "name", "identifier", "acquired", "status", "value_note", "notes_at"), "product": ("what", "status", "repo", "url", "notes_at"),
-              "project": ("what", "status", "owner", "repo", "notes_at"), "area": ("what", "status", "notes_at"), "topic": ("what", "notes_at")}
+# Every kind may hold brief_pinned, as in the real Worker's FIELD_KEYS (worker/subjects/store.js).
+FIELD_KEYS = {"person": ("relationship", "known_as", "work", "contact", "birthday", "notes_at", "brief_pinned"),
+              "pet": ("name", "species", "breed", "born", "vet", "status", "health_note", "notes_at", "brief_pinned"),
+              "asset": ("type", "name", "identifier", "acquired", "status", "value_note", "notes_at", "brief_pinned"),
+              "product": ("what", "status", "repo", "url", "notes_at", "brief_pinned"), "project": ("what", "status", "owner", "repo", "notes_at", "brief_pinned"),
+              "area": ("what", "status", "notes_at", "brief_pinned"), "topic": ("what", "notes_at", "brief_pinned")}
 USER_TYPES = ("about", "part_of", "owns", "affects", "decided", "contradicts", "about_person", "related")
 
 
@@ -78,7 +81,9 @@ def _merged_fields(kind: str, current: dict, given, at: int):
     """The fields after a change (a null removes a key), or a refusal when a key is not one of the kind's."""
     fields = dict(current)
     for key, value in (given or {}).items():
-        if value is None:  # removing works for any key, like the real Worker
+        if value is None:  # removing works for a key the subject holds or one its kind knows, like the real Worker; any other is a typo
+            if key not in current and key not in FIELD_KEYS[kind]:
+                return _refusal("bad_field", f"{key} is not a field of this {kind}.")
             fields.pop(key, None)
             continue
         if key not in FIELD_KEYS[kind]:

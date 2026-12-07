@@ -14,6 +14,7 @@
 import { autoOn } from "../subjects/auto.js";
 import { LIVE } from "../system.js";
 import { MAX_PROPOSED, createProposed } from "../subjects/propose.js";
+import { isGeneric, slugOf as proposedSlug } from "../subjects/hint.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const WINDOW_MS = 90 * DAY_MS;
@@ -85,9 +86,9 @@ export function cohesion(vectors) {
   return pairs ? sum / pairs : 0;
 }
 
-/** The memories no subject has claimed: live, captured or written by hand, recent, not a card, with no about link to a subject that is not retired. A dismissed proposal keeps its evidence links, but they hold no memory back. */
+/** The memories no subject has claimed: live, captured or written by hand, recent, not a card, with no about link to a subject that is not retired, or to a private one (retiring keeps it private, and the proposer would never link the memory). A dismissed proposal keeps its evidence links, but they hold no memory back. */
 const CANDIDATES = `${LIVE} AND origin IN ('capture', 'explicit') AND created_at >= ?
-  AND NOT EXISTS (SELECT 1 FROM links l JOIN subjects s ON s.id = l.target_id WHERE l.source_id = memories.id AND l.link_type = 'about' AND s.status <> 'retired')
+  AND NOT EXISTS (SELECT 1 FROM links l JOIN subjects s ON s.id = l.target_id WHERE l.source_id = memories.id AND l.link_type = 'about' AND (s.status <> 'retired' OR s.scope = 'private'))
   AND NOT EXISTS (SELECT 1 FROM memory_tags t WHERE t.memory_id = memories.id AND t.tag = 'subject')`;
 
 async function readCandidates(db, now) {
@@ -248,8 +249,8 @@ export async function planClusters(env, { now, budget, apply, propose }) {
 
   for (const g of groups) {
     const limit = Math.min(MAX_PROPOSALS, room);
-    if (STOP.has(g.slug)) drop(g, "generic");
-    else if (isTaken(taken, g.slug)) drop(g, "exists");
+    if (STOP.has(g.slug) || isGeneric(g.slug.replace(/-/g, " "))) drop(g, "generic");
+    else if (isTaken(taken, g.slug) || isTaken(taken, proposedSlug(g.slug) ?? g.slug)) drop(g, "exists");
     else if (today - (memo[g.slug]?.d ?? -Infinity) < DROP_DAYS) drop(g, "recently_dropped");
     else if (out.candidates.length >= limit) drop(g, limit < MAX_PROPOSALS ? "waiting_full" : "over_cap");
     else if (out.checked >= MAX_CHECKS) drop(g, "check_limit");

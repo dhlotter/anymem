@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "./helpers/app.js";
-import { rows as plainRows } from "./helpers/maintenance.js";
+import { rows as plainRows, storeOf } from "./helpers/maintenance.js";
 import { indexMemories } from "../search/indexer.js";
 import { createProposed, MAX_PROPOSED, PROPOSED_BRIEF, proposeFromHint, slugOf } from "../subjects/propose.js";
 import { autoOn } from "../subjects/auto.js";
@@ -732,4 +732,62 @@ test("an accept that fails after the card went active puts the subject and the c
   const card = await cardOf(app, subject.id);
   assert.deepEqual([card.status, card.body], ["pending", PROPOSED_BRIEF]);
   assert.equal((await post(app, "/subject/accept", { slug: "pip" })).status, 200, "a second click still works");
+});
+
+// ---------------------------------------------------------------- review fixes: auto-accept of a waiting card, the cap, closed evidence, a removed link
+
+test("a hint that matches only the waiting variant of a subject in use adds evidence and leaves the variant waiting", async () => {
+  const app = await createApp({ env: AUTO });
+  await addSubject(app, { slug: "lg-tv", kind: "asset", name: "LG TV" });
+  await put(app, "The LG webOS TV in the lounge needs a firmware update.", { subject: { name: "LG webOS TV", kind: "asset" } });
+  const variant = (await subjectRows(app)).find((r) => r.slug === "lg-webos-tv");
+  assert.equal(variant?.status, "proposed");
+  // "LG webOS" is no variant of lg-tv itself, only of the waiting lg-webos-tv, which is a variant of lg-tv.
+  await put(app, "The LG webOS remote lost its pairing again after the update.", { subject: { name: "LG webOS", kind: "asset" } });
+  assert.deepEqual((await subjectRows(app)).map((r) => [r.slug, r.status]), [["lg-tv", "active"], ["lg-webos-tv", "proposed"]]);
+  assert.equal((await linksTo(app, variant.id)).length, 2, "the memory is more evidence for the waiting card");
+});
+
+test("a waiting project from nightly clustering is never accepted by a hint, it waits for a click", async () => {
+  const app = await createApp({ env: AUTO });
+  const evidence = [];
+  for (const text of ["The Greenhouse Build needs a frame of treated pine.", "The Greenhouse Build gets its glass panels in April."]) evidence.push({ id: (await put(app, text)).json.id, confidence: 0.8 });
+  const made = await createProposed(app.env, { name: "Greenhouse Build", kind: "project", evidence, now: clock(app), step: "cluster" });
+  assert.equal(made.ok, true, JSON.stringify(made));
+  await put(app, "The Greenhouse Build is on hold until the rain stops.", { subject: { name: "Greenhouse Build", kind: "project" } });
+  assert.deepEqual((await subjectRows(app)).map((r) => [r.slug, r.status]), [["greenhouse-build", "proposed"]]);
+  assert.equal((await linksTo(app, made.id)).length, 3, "the hint still added its memory as evidence");
+});
+
+test("a named thing past a full queue that cannot be accepted at once is taken back, so the queue stays at the cap", async () => {
+  const app = await createApp({ env: { ...DEFAULT_ON, SUBJECTS_AUTO_ACCEPT: "on" } });
+  const first = (await put(app, "Pip is my dog, a small brown beagle who hates thunder.", { subject: PIP_HINT })).json.id;
+  assert.equal((await subjectRows(app)).length, 0, "the first mention is only remembered");
+  const id = (await put(app, "A note for the evidence.")).json.id;
+  for (let i = 0; i < MAX_PROPOSED; i++) assert.equal((await createProposed(app.env, { name: `Topic number ${"abcdefghijklmnopqrstuvwxyz"[i % 26]}${"abcdefghijklmnopqrstuvwxyz"[Math.floor(i / 26)]}`, kind: "topic", evidence: [{ id, confidence: 1 }], now: clock(app), step: "cluster" })).ok, true);
+  assert.equal((await post(app, "/forget", { id: first })).status, 200);
+  const second = (await put(app, "Pip needs a walk before the rain starts, the beagle gets restless.")).json.id;
+  assert.deepEqual(await proposeFromHint(app.env, { memoryId: second, hint: PIP_HINT, now: clock(app) }), { ok: false, reason: "too_many" });
+  assert.equal((await rows(app, "SELECT COUNT(*) AS n FROM subjects WHERE status = 'proposed'"))[0].n, MAX_PROPOSED);
+  assert.deepEqual(await rows(app, "SELECT id FROM subjects WHERE slug = 'pip'"), [], "no proposal for pip");
+  assert.equal((await rows(app, "SELECT COUNT(*) AS n FROM memories WHERE origin = 'system' AND deleted_at IS NULL"))[0].n, MAX_PROPOSED, "its card is in the trash");
+});
+
+test("a remembered mention that was superseded since is not linked and does not count toward an accept", async () => {
+  const app = await createApp({ env: { ...DEFAULT_ON, SUBJECTS_HINT_MENTIONS: "2", SUBJECTS_AUTO_ACCEPT: "on" } });
+  const a = (await put(app, "Pip is my dog, a small brown beagle who hates thunder.", { subject: PIP_HINT })).json.id;
+  const b = (await put(app, "Pip needs a walk before the rain starts, the beagle gets restless.")).json.id;
+  await storeOf(app).supersede(a, b, app.clock.t);
+  assert.deepEqual(await proposeFromHint(app.env, { memoryId: b, hint: PIP_HINT, now: clock(app) }), { ok: true });
+  const [pip] = await subjectRows(app);
+  assert.deepEqual([pip.slug, pip.status], ["pip", "proposed"]);
+  assert.deepEqual((await linksTo(app, pip.id)).map((l) => l.source_id), [b], "the closed memory is no evidence");
+});
+
+test("a memory a person unlinked from a waiting proposal is not linked again when its hint comes back", async () => {
+  const { app, memory, subject } = await proposed();
+  assert.equal((await post(app, "/unlink", { source_id: memory, target_id: subject.id, type: "about" })).status, 200);
+  assert.equal((await rows(app, "SELECT COUNT(*) AS n FROM link_rejections WHERE source_id = ? AND target_id = ?", memory, subject.id))[0].n, 1);
+  assert.deepEqual(await proposeFromHint(app.env, { memoryId: memory, hint: PIP_HINT, now: clock(app) }), { ok: false, reason: "no_evidence" });
+  assert.deepEqual(await linksTo(app, subject.id), []);
 });

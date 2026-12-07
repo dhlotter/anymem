@@ -69,6 +69,12 @@ async function audit(db, { step, conf, now, status, ids }) {
   await recordAudit(db, { ts: now(), actor: { kind: "system", id: step }, harness: "system", script, method: "SYSTEM", route: STEPS[step].route, status, durationMs: 0, memoryIds: ids }).catch(() => console.error("audit write failed"));
 }
 
+/** Take back a proposal that still waits: no subject row, the card in the trash, so the slug is free again. Never throws. */
+async function dropProposal(db, id, clock, memories = createStore(db, clock)) {
+  await db.prepare("DELETE FROM subjects WHERE id = ? AND status = 'proposed'").bind(id).run().catch(() => {});
+  await memories.softDelete(id).catch(() => {});
+}
+
 /**
  * Make a proposed subject with its evidence. Returns {ok: true, slug, id}, or {ok: false, reason} where reason is bad_name, bad_kind,
  * generic, secret, instruction, no_evidence, exists or failed. Nothing is made for a refusal. The unique slug is the guard against two
@@ -109,8 +115,8 @@ export async function createProposed(env, { name, kind, evidence, now, madeBy = 
   const memories = createStore(db, clock);
   /** Undo a proposal that did not get its evidence: no subject row, the card in the trash, so the slug is free for a retry. Never throws. */
   const undo = async () => {
-    if (rowMade) await db.prepare("DELETE FROM subjects WHERE id = ? AND status = 'proposed'").bind(cardId).run().catch(() => {});
-    if (cardId) await memories.softDelete(cardId).catch(() => {});
+    if (rowMade) await dropProposal(db, cardId, clock, memories);
+    else if (cardId) await memories.softDelete(cardId).catch(() => {});
   };
   try {
     // A slug in any status is taken, and so is a name an existing subject already answers to.
@@ -145,7 +151,7 @@ export async function createProposed(env, { name, kind, evidence, now, madeBy = 
       proof.map((e) =>
         db
           .prepare(
-            "INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence) SELECT ?, ?, 'about', ?, ?, ? WHERE EXISTS (SELECT 1 FROM memories WHERE id = ? AND deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM subjects WHERE id = ?) AND NOT EXISTS (SELECT 1 FROM links l JOIN subjects s ON s.id = l.target_id WHERE l.source_id = ? AND l.link_type = 'about' AND s.scope = 'private')",
+            "INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence) SELECT ?, ?, 'about', ?, ?, ? WHERE EXISTS (SELECT 1 FROM memories WHERE id = ? AND deleted_at IS NULL AND valid_until IS NULL) AND NOT EXISTS (SELECT 1 FROM subjects WHERE id = ?) AND NOT EXISTS (SELECT 1 FROM links l JOIN subjects s ON s.id = l.target_id WHERE l.source_id = ? AND l.link_type = 'about' AND s.scope = 'private')",
           )
           .bind(e.id, card.id, at, madeBy, e.confidence, e.id, e.id, e.id),
       ),
@@ -239,17 +245,17 @@ async function autoAccept(env, id, ids, clock) {
 
 /** How many live memories are evidence for a subject. */
 async function liveEvidence(db, id) {
-  const row = await db.prepare("SELECT COUNT(*) AS n FROM links l JOIN memories m ON m.id = l.source_id WHERE l.target_id = ? AND l.link_type = 'about' AND m.deleted_at IS NULL AND m.valid_until IS NULL").bind(id).first();
+  const row = await db.prepare("SELECT COUNT(*) AS n FROM links l JOIN memories m ON m.id = l.source_id WHERE l.target_id = ? AND l.link_type = 'about' AND m.deleted_at IS NULL AND m.valid_until IS NULL AND m.status <> 'pending'").bind(id).first();
   return row?.n ?? 0;
 }
 
-/** Link one more memory to a proposal that waits for a click, under the same guards as the evidence of a new proposal. Returns whether a link was made. */
+/** Link one more memory to a proposal that waits for a click, under the same guards as the evidence of a new proposal, and never a link a person removed. Returns whether a link was made. */
 async function addEvidence(db, cardId, memoryId, now) {
   const res = await db
     .prepare(
-      "INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence) SELECT ?, ?, 'about', ?, 'system', 1 WHERE EXISTS (SELECT 1 FROM memories WHERE id = ? AND deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM subjects WHERE id = ?) AND NOT EXISTS (SELECT 1 FROM links l JOIN subjects s ON s.id = l.target_id WHERE l.source_id = ? AND l.link_type = 'about' AND s.scope = 'private') AND EXISTS (SELECT 1 FROM subjects WHERE id = ? AND status = 'proposed')",
+      "INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence) SELECT ?, ?, 'about', ?, 'system', 1 WHERE EXISTS (SELECT 1 FROM memories WHERE id = ? AND deleted_at IS NULL AND valid_until IS NULL) AND NOT EXISTS (SELECT 1 FROM subjects WHERE id = ?) AND NOT EXISTS (SELECT 1 FROM links l JOIN subjects s ON s.id = l.target_id WHERE l.source_id = ? AND l.link_type = 'about' AND s.scope = 'private') AND EXISTS (SELECT 1 FROM subjects WHERE id = ? AND status = 'proposed') AND NOT EXISTS (SELECT 1 FROM link_rejections WHERE source_id = ? AND target_id = ? AND link_type = 'about')",
     )
-    .bind(memoryId, cardId, now, memoryId, memoryId, memoryId, cardId)
+    .bind(memoryId, cardId, now, memoryId, memoryId, memoryId, cardId, memoryId, cardId)
     .run();
   return res.meta.changes > 0;
 }
@@ -309,12 +315,14 @@ export async function proposeFromHint(env, { memoryId, hint, now }) {
     let auto = autoAcceptOn(env) && AUTO_ACCEPT_KINDS.includes(clean.kind);
     if (auto && (await matchingSubject(env.DB, slug, ["active", "stale"]))) auto = false;
     // The same thing as a proposal that already waits: this memory is more evidence for it, not a second proposal. A named thing that
-    // waits from before the switch was on (or from a failed accept) is accepted now, once enough live memories name it.
+    // waits from before the switch was on (or from a failed accept) is accepted now, once enough live memories name it, unless a subject
+    // in use answers to a variant of the waiting card's own name. A waiting project always waits for a click: nightly clustering makes
+    // project proposals too, and those are a person's call.
     const same = await matchingSubject(env.DB, slug, ["proposed"]);
     if (same) {
       if (!(await addEvidence(env.DB, same.id, memoryId, clock()))) return { ok: false, reason: "no_evidence" };
       await audit(env.DB, { step: "propose", conf: 1, now: clock, status: 200, ids: [same.id, memoryId] });
-      if (auto && AUTO_ACCEPT_KINDS.includes(same.kind) && (await liveEvidence(env.DB, same.id)) >= hintMentions(env) && (await autoAccept(env, same.id, [memoryId], clock))) {
+      if (auto && AUTO_ACCEPT_KINDS.includes(same.kind) && same.kind !== "project" && !(await matchingSubject(env.DB, same.slug, ["active", "stale"])) && (await liveEvidence(env.DB, same.id)) >= hintMentions(env) && (await autoAccept(env, same.id, [memoryId], clock))) {
         return { ok: true, merged: same.slug, accepted: same.slug };
       }
       return { ok: true, merged: same.slug };
@@ -337,6 +345,11 @@ export async function proposeFromHint(env, { memoryId, hint, now }) {
     // A named thing that enough live memories name is a subject now, when the person turned that on. Only links that were made count,
     // so a remembered mention that was forgotten since does not. A failed accept leaves the proposal waiting for a click.
     if (auto && made.linked >= hintMentions(env) && (await autoAccept(env, made.id, evidence, clock))) return { ok: true, accepted: made.slug };
+    // It only got past a full queue because it was to be accepted at once. It was not, so it goes, and the queue stays at the cap.
+    if (auto && waiting >= MAX_PROPOSED) {
+      await dropProposal(env.DB, made.id, clock);
+      return { ok: false, reason: "too_many" };
+    }
     return { ok: true };
   } catch {
     return { ok: false, reason: "failed" };

@@ -26,6 +26,7 @@ const HEADINGS = { what: "What it is", now: "Now", decisions: "Decisions", watch
 const NEAR = { decision: "decisions", watch_out: "watch", "watch out": "watch", gotchas: "watch", past: "history" };
 /** The section a line names, read without case, by key, heading or a near miss. Null for one it cannot read, so an old fact is never shown as now. */
 export function sectionOf(section) {
+  if (section != null && typeof section !== "string") return null;
   const key = String(section ?? "").trim().toLowerCase();
   if (!key) return "now";
   if (SECTIONS.includes(key)) return key;
@@ -36,7 +37,8 @@ export const BRIEF_FORMAT = 2;
 const MEMBER_TEXT_CHARS = 600;
 const FIELD_CHARS = 120;
 const TAGS = ["memory", "memories", "subject", "fields"];
-const NOT_PROMPTED = new Set(["brief_pinned"]);
+/** Fields the model never reads. notes_at is shown at recall, never written into the brief. */
+const NOT_PROMPTED = new Set(["brief_pinned", "notes_at"]);
 
 /**
  * How many tokens the answer may take. The text of all lines is at most MAX_CHARS characters, about 3 characters a token. Each

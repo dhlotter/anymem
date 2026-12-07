@@ -162,7 +162,8 @@ export async function assignMemory(env, { id, content, name = "", neighbours = [
     .filter(([sid]) => !keepsPrivate || subjects.get(sid).scope === "private")
     .map(([sid, c]) => ({ subject_id: sid, slug: subjects.get(sid).slug, confidence: c.confidence, how: c.how }))
     .sort((a, b) => b.confidence - a.confidence || (a.slug < b.slug ? -1 : 1))
-    .slice(0, MAX_LINKS);
+    // MAX_LINKS is how many subjects a memory belongs to in all, so a second run never adds a fourth.
+    .slice(0, Math.max(0, MAX_LINKS - known.filter((k) => k.scope !== "rejected").length));
   out.private_ids = out.links.filter((l) => subjects.get(l.subject_id).scope === "private").map((l) => l.subject_id);
   const left = [...tied].filter((sid) => !taken.has(sid)).sort((a, b) => (subjects.get(a).slug < subjects.get(b).slug ? -1 : 1));
   out.ambiguous = left.map((sid) => subjects.get(sid).slug);

@@ -58,7 +58,8 @@ async function assignPage({ env, url, now, memoryIds }, apply, counters) {
   if (raw && !cursor) throw badRequest("cursor is not one this route gave out.");
   const since = now() - days * DAY_MS;
   // The walk's start, sent on every page, so votes ignore links the walk itself made. The preview takes it too, so both decide alike.
-  const before = url.searchParams.has("before") ? intParam(url, "before", { min: 1, max: Number.MAX_SAFE_INTEGER, fallback: now() }) : undefined;
+  // It is never later than the Worker's own clock, so a caller whose clock runs ahead cannot make the walk count its own links.
+  const before = url.searchParams.has("before") ? Math.min(intParam(url, "before", { min: 1, max: Number.MAX_SAFE_INTEGER, fallback: now() }), now()) : undefined;
   const { results } = await env.DB.prepare(
     `SELECT id, name, description, body, project, created_at FROM memories
      WHERE ${LIVE} AND origin IN (${ORIGINS.map(() => "?").join(", ")}) AND created_at >= ?${cursor ? " AND (created_at < ? OR (created_at = ? AND id < ?))" : ""}

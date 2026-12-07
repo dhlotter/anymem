@@ -262,6 +262,9 @@ check("an empty value removes the field, sent as null", rc == 0 and last()[2] ==
 rc, out, err = run("subject", "set", "pip", "vet", "Dr Dana Hart")
 rc, out, err = run("subject", "set", "pip", "colour", "brown")
 check("a field the kind does not allow is the Worker's refusal, one plain line, exit 1", rc == 1 and "not a field of a pet" in err and "Traceback" not in err)
+rc, out, err = run("subject", "set", "pip", "speices", "")
+check("null for a key that is neither held nor a field of the kind is the Worker's bad_field, so a typo is not a silent removal",
+      rc == 1 and last()[2] == {"slug": "pip", "fields": {"speices": None}} and "speices is not a field of this pet" in err and "Traceback" not in err)
 rc, out, err = run("subject", "set", "nobody", "breed", "x")
 check("a slug with no subject is a plain error, exit 1", rc == 1 and "No subject" in err)
 rc, out, err = run("subject", "set", "pip", "vet", "the key is sk-" + "a1b2c3d4" * 4)

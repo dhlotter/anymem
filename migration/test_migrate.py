@@ -171,6 +171,12 @@ with contextlib.redirect_stdout(io.StringIO()):
 check("120 entries go in 3 pages", [len(p["entries"]) for p in fake.pages] == [50, 50, 20])
 check("links travel only with the last page", [len(p["links"]) for p in fake.pages] == [0, 0, 1])
 check("each page is sent as format 2", all(p["format"] == 2 for p in fake.pages))
+check("a backup without subjects sends empty lists and no schema", all(p["subjects"] == [] and p["link_rejections"] == [] and "schema_version" not in p for p in fake.pages))
+fake = Fake()
+with contextlib.redirect_stdout(io.StringIO()):
+    m.load_document(fake, dict(many, schema_version=8, subjects=[{"id": "i0", "slug": "pip"}], link_rejections=[{"source_id": "i1", "target_id": "i0"}]), page=50)
+check("subjects and link rejections travel only with the last page", [len(p["subjects"]) for p in fake.pages] == [0, 0, 1] and [len(p["link_rejections"]) for p in fake.pages] == [0, 0, 1])
+check("the schema version goes on every page", all(p["schema_version"] == 8 for p in fake.pages))
 check("reindex runs until nothing remains", fake.reindex == 3 and res["reindex_rounds"] == 3)
 check("the result carries timings and counts", res["imported"] == 120 and "import_seconds" in res)
 

@@ -639,3 +639,40 @@ test("a longer group name that holds an existing subject as a whole word is not 
   assert.deepEqual(names(propose.calls), ["estate"], "a short slug that is no word of the name blocks nothing");
   assert.equal(summary.dropped.exists, 1);
 });
+
+test("members of a private subject that was retired still hold back, so its four and one new memory make no group", async () => {
+  const app = await clusterApp();
+  const ids = await group(app, { n: 4, topic: "kennel", tag: "kennel" });
+  await indexAll(app);
+  const pip = await addSubject(app, { slug: "pip", kind: "pet", name: "Pip", scope: "private", status: "retired" });
+  for (const id of ids) await about(app, id, pip);
+  await group(app, { n: 1, topic: "kennel", tag: "kennel" });
+  await indexAll(app);
+  const propose = stubPropose();
+  const { summary } = await runStep(app, clusterStep, { propose });
+  assert.equal(propose.calls.length, 0, "the four retired private members are not free");
+  assert.equal(summary.memories, 1);
+});
+
+test("a group whose name becomes a retired subject's slug once the leading the is dropped is dropped as exists, unchecked", async () => {
+  const app = await clusterApp();
+  await group(app, { n: 5, topic: "push", tag: "the-push" });
+  await indexAll(app);
+  await addSubject(app, { slug: "push", kind: "topic", status: "retired" });
+  const propose = stubPropose();
+  const { summary } = await runStep(app, clusterStep, { propose });
+  assert.equal(propose.calls.length, 0);
+  assert.equal(summary.dropped.exists, 1);
+  assert.equal(summary.checked, 0);
+});
+
+test("a group named by a generic word the hint rule knows is dropped as generic, unchecked", async () => {
+  const app = await clusterApp();
+  await group(app, { n: 5, topic: "product", tag: "product" });
+  await indexAll(app);
+  const propose = stubPropose();
+  const { summary } = await runStep(app, clusterStep, { propose });
+  assert.equal(propose.calls.length, 0);
+  assert.equal(summary.dropped.generic, 1);
+  assert.equal(summary.checked, 0);
+});

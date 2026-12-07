@@ -69,13 +69,13 @@ ANYMEM_URL=https://memory.example.com ANYMEM_TOKEN=... node scripts/subjects-rep
 ANYMEM_URL=https://memory.example.com ANYMEM_TOKEN=... node scripts/subjects-replay.mjs --days 3650 --apply
 ```
 
-`--apply` walks `POST /admin/subjects/assign-apply`, which makes the links a new write would get, with the same rules and refusals. It needs `SUBJECTS` and `SUBJECTS_AUTO` on, it proposes nothing, and a second run adds nothing. Run it again after you make a subject by hand or accept one, so its older memories join it.
+`--apply` walks `POST /admin/subjects/assign-apply`, which makes the links a new write would get, with the same rules and refusals. It needs `SUBJECTS` and `SUBJECTS_AUTO` on, it proposes nothing, and a memory never ends up in more than 3 subjects. A second run starts later, so the links the first one made count as neighbour votes and it can add a few the preview did not show. Run it again after you make a subject by hand or accept one, so its older memories join it.
 
 1. **Shared subjects only.** The backfill never links a memory to a private subject, because it runs as the admin and cannot tell which device may see what. Link an old memory to a private subject by hand. The preview shows the same, so what you read is what `--apply` makes.
 2. **Which memories.** Captured, explicit and imported memories. Profile, person and system memories are never linked.
 3. **Votes from before the walk.** Both modes send the walk's start time, and the neighbour vote counts only links made before it, so a link the walk itself made cannot pull in the next memory.
 4. **Ambiguous names are not audited again.** A memory whose name two subjects share is counted in the summary, and no `assign.ambiguous` row is written for it, so a rerun does not fill the audit trail.
-5. **Resume.** A walk that stops early, for example on a network error, prints its cursor. Run the same command with `--cursor CURSOR` to go on from there.
+5. **Resume.** A walk that stops early, for example on a network error, prints its start time and cursor. Run the same command with `--before START --cursor CURSOR` to go on from there, with the same start, so the links it already made do not vote.
 
 ## Subjects waiting for you
 

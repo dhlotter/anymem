@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { SMALL_MODEL } from "../ai.js";
 import { BRIEF_MAX_TOKENS, buildBrief, checkBrief, CHECKS, claimsIn, MAX_CHARS, MAX_IDS, MAX_LINES, memberHash, renderBrief, tidyLines, withBrief } from "../subjects/brief.js";
 import { FakeAI } from "./helpers/fakes.js";
+import { notesLine } from "../search/recall.js";
 
 const DAY = Date.UTC(2026, 9, 19); // 2026-10-19
 
@@ -371,6 +372,12 @@ test("tidyLines never turns a value that is not text into text, and drops a line
   assert.doesNotMatch(JSON.stringify(tidy), /object Object|true|12\.5/);
 });
 
+test("tidyLines drops a line whose section is an object that cannot become text, and keeps the rest", () => {
+  const good = line("Pip is a beagle.", ["a"]);
+  const tidy = tidyLines({ lines: [{ section: { toString: "x" }, text: "A trap.", ids: ["a"] }, good] });
+  assert.deepEqual(tidy, [good]);
+});
+
 test("the answer may be as long as MAX_LINES lines of 3 uuids each, so it is never cut off in the middle of the JSON", () => {
   const uuid = "123e4567-e89b-42d3-a456-426614174000";
   const worst = JSON.stringify({ lines: Array.from({ length: MAX_LINES }, (_, i) => ({ section: i % 2 ? "history" : "now", text: "x".repeat(Math.floor(MAX_CHARS / MAX_LINES)), ids: [uuid, uuid, uuid] })) });
@@ -422,6 +429,24 @@ test("buildBrief shows the members as data with their ids and dates, and tidies 
   assert.equal([...user.content.matchAll(/<memories>/g)].length, 1);
   assert.doesNotMatch(user.content, /<\/subject>/);
   assert.match(user.content, /\[tag removed\]/);
+});
+
+test("buildBrief never shows the model where the notes live, recall shows that line", async () => {
+  let seen;
+  const env = envWith((input) => {
+    seen = input;
+    return { response: { lines: [] } };
+  });
+  await buildBrief(env, { name: "Pip", kind: "pet", fields: { notes_at: { value: "/x/y.md", confirmed_at: 1, source: "user" }, species: { value: "dog", confirmed_at: 1, source: "user" } } }, [PIP]);
+  const user = seen.messages[1].content;
+  assert.match(user, /species: dog/);
+  assert.ok(!user.includes("/x/y.md"), "notes_at is not in the prompt");
+  assert.doesNotMatch(user, /notes_at/);
+});
+
+test("notesLine keeps the spaces inside the path and folds only line breaks", () => {
+  assert.equal(notesLine({ notes_at: { value: "/vault/Team  Notes.md" } }), "Notes: /vault/Team  Notes.md\n\n");
+  assert.equal(notesLine({ notes_at: " /vault/a\nb.md " }), "Notes: /vault/a b.md\n\n");
 });
 
 test("buildBrief returns null when the model does not answer", async () => {

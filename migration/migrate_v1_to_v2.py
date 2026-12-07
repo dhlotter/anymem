@@ -401,7 +401,7 @@ def fetch_source(http: Http, say=print, previous: "dict | None" = None) -> dict:
 
 
 def load_document(http: Http, doc: dict, say=print, page: int = PAGE) -> dict:
-    """Paged POST /import with each page's versions and questions, links and devices with the last page, then POST /admin/reindex until nothing is left. Returns timings and counts."""
+    """Paged POST /import with each page's versions and questions, links, link rejections, subjects and devices with the last page, then POST /admin/reindex until nothing is left. Returns timings and counts."""
     t0 = time.time()
     entries = doc["entries"]
     versions_of, questions_of = {}, {}
@@ -415,7 +415,11 @@ def load_document(http: Http, doc: dict, say=print, page: int = PAGE) -> dict:
         last = at + page >= len(entries)
         body = {"format": 2, "entries": part, "versions": [v for e in part for v in versions_of.get(e["id"], [])],
                 "questions": [q for e in part for q in questions_of.get(e["id"], [])],
-                "links": doc["links"] if last else [], "devices": doc["devices"] if last else [], "offset": 0, "limit": max(len(part), 1)}
+                "links": doc["links"] if last else [], "devices": doc["devices"] if last else [], "offset": 0, "limit": max(len(part), 1),
+                "link_rejections": doc.get("link_rejections", []) if last else [], "subjects": doc.get("subjects", []) if last else []}
+        # The schema the backup was made at goes on every page, so a Worker that is older refuses the first page, before anything is written.
+        if "schema_version" in doc:
+            body["schema_version"] = doc["schema_version"]
         r = http.call("POST", "/import", body)
         for k in ("imported", "skipped", "versions", "questions", "links", "devices"):
             totals[k] += r.get(k, 0)

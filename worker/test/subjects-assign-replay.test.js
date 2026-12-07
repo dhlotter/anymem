@@ -117,3 +117,20 @@ test("the command line reads the environment, writes the sample file, and refuse
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a walk that stops after a page says how to resume it with the same start and the cursor", async () => {
+  let n = 0;
+  const fetchFn = async () => (n++ === 0 ? Response.json(pages(6)(0)) : Response.json({ error: "boom" }, { status: 500 }));
+  await assert.rejects(run({ url: "https://worker.test", headers: {}, apply: true, start: 777, fetchFn, out: () => {} }), /answered 500 boom\. Resume with --days 7 --before 777 --cursor 3/);
+});
+
+test("--before is sent as the walk's start on every page", async () => {
+  const urls = [];
+  const fetchFn = async (url) => {
+    urls.push(new URL(url));
+    return Response.json(pages(4)(Number(new URL(url).searchParams.get("cursor") ?? 0)));
+  };
+  await run({ url: "https://worker.test", headers: {}, before: 123, fetchFn, out: () => {} });
+  assert.equal(urls.length, 2);
+  assert.ok(urls.every((u) => u.searchParams.get("before") === "123"), urls.join("\n"));
+});

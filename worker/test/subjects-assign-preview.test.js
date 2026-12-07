@@ -296,3 +296,46 @@ test("with before=, votes count only links made before the walk, so apply makes 
   const plain = await app.call(`${APPLY}?days=1`, { method: "POST" });
   assert.deepEqual(plain.json.memories.find((m) => m.id === fresh).links.map((l) => l.how), ["vote"], "without before the same members vote");
 });
+
+test("assign-apply never gives a memory a fourth subject, however many it names and however often it runs", async () => {
+  const { app } = await world(ON);
+  for (const [slug, name] of [["cottage", "Cottage"], ["juno", "Juno"], ["otter", "Otter"]]) await addSubject(app, { slug, kind: "asset", name });
+  const id = await mem(app, "---\nname: pip-juno-otter-cottage\ndescription: Pip, Juno, Otter and the Cottage\n---\nPip, Juno and Otter went to the Cottage", { ageDays: 30 });
+  for (let i = 0; i < 2; i++) await app.call(`${APPLY}?days=3650`, { method: "POST" });
+  assert.equal((await linksFrom(app, id)).length, 3);
+});
+
+test("assign-apply makes no link to a subject that turned private between the read and the write", async () => {
+  const { app } = await world(ON);
+  const cottage = await addSubject(app, { slug: "cottage", kind: "asset", name: "Cottage" });
+  const id = await mem(app, "---\nname: cottage-roof\ndescription: The Cottage roof\n---\nThe Cottage roof leaks", { ageDays: 30 });
+  const real = app.env.DB;
+  app.env.DB = {
+    prepare: (sql) => real.prepare(sql),
+    exec: (sql) => real.exec(sql),
+    batch: async (list) => {
+      await real.prepare("UPDATE subjects SET scope = 'private' WHERE id = ?").bind(cottage).run();
+      return real.batch(list);
+    },
+  };
+  const res = await app.call(`${APPLY}?days=3650`, { method: "POST" });
+  app.env.DB = real;
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.deepEqual(await linksFrom(app, id), []);
+});
+
+test("a before= later than the Worker's clock is cut to it, so links made at this moment never vote", async () => {
+  const { app } = await world(ON);
+  const cottage = await addSubject(app, { slug: "cottage", kind: "asset", name: "Cottage" });
+  // three members linked at this very moment, the way a walk links them
+  for (let i = 0; i < 3; i++) {
+    const member = await mem(app, THIRTY_WORDS.slice(i).join(" "), { ageDays: 3 });
+    await about(app, member, cottage);
+    await indexMemories(app.env, [member], () => app.clock.t - 3 * DAY);
+  }
+  const fresh = await mem(app, THIRTY_WORDS.join(" "));
+  const ahead = await app.call(`${PATH}?days=1&before=${app.clock.t + DAY}`);
+  assert.deepEqual(ahead.json.memories.find((m) => m.id === fresh).links, [], "a caller's clock a day ahead counts nothing from now on");
+  const plain = await app.call(`${PATH}?days=1`);
+  assert.deepEqual(plain.json.memories.find((m) => m.id === fresh).links.map((l) => l.how), ["vote"], "without before the same members vote");
+});

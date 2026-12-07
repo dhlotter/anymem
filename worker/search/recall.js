@@ -219,7 +219,7 @@ export async function recall(env, params, now) {
 export function notesLine(fields) {
   const f = fields?.notes_at;
   const v = typeof f === "object" && f !== null ? f.value : f;
-  return typeof v === "string" && v.trim() ? `Notes: ${v.trim().replace(/\s+/g, " ")}\n\n` : "";
+  return typeof v === "string" && v.trim() ? `Notes: ${v.trim().replace(/[\r\n\u2028\u2029]+/g, " ")}\n\n` : "";
 }
 
 /** The subject as recall shows it. brief is the text of the card memory, after the notes line. */
