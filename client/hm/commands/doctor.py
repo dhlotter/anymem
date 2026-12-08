@@ -351,7 +351,10 @@ def _auto_text(s: config.Settings) -> str:
     briefs = stats.get("subjects_briefs")
     # Accepting named things without a click is a fourth switch, named only when it is on.
     accept = ", accepts named things" if stats.get("subjects_auto_accept") is True else ""
-    return ", auto on" + accept + (", briefs on" if briefs is True else ", briefs off" if briefs is False else "")
+    # Whether the system makes subjects too (SUBJECTS_PROPOSE), or only links to the ones the person made. An older Worker does not say.
+    propose = stats.get("subjects_propose")
+    proposals = ", proposals on" if propose is True else ", proposals off" if propose is False else ""
+    return ", auto on" + proposals + accept + (", briefs on" if briefs is True else ", briefs off" if briefs is False else "")
 
 
 def _subjects_check(s: config.Settings) -> Optional[Check]:
@@ -368,6 +371,23 @@ def _subjects_check(s: config.Settings) -> Optional[Check]:
     count = lambda status: sum(r.get("status") == status for r in rows)
     detail = "%d active, %d proposed, %d stale, %d private" % (count("active"), count("proposed"), count("stale"), sum(r.get("scope") == "private" for r in rows))
     return Check("subjects", "info", detail + _auto_text(s))
+
+
+def _grouping_check(s: config.Settings) -> Optional[Check]:
+    """How many memories have no subject, counted from the last grouping run (the newest subject link a person made). Informational, a
+    grouping run is the person's call. None, so no line, when the Worker has no such route (older) or the token is not the admin one."""
+    try:
+        reply = api.request("GET", "/admin/subjects/unlinked?limit=1", timeout=TIMEOUT, settings=s)
+    except (api.ApiError, api.NetworkError):
+        return None
+    if not isinstance(reply, dict) or not isinstance(reply.get("count"), int):
+        return None
+    since = reply.get("since_group")
+    if isinstance(since, dict) and isinstance(since.get("count"), int):
+        detail = "%d memories have no subject, %d of them since your last grouping run" % (reply["count"], since["count"])
+    else:
+        detail = "%d memories have no subject, and no grouping run yet" % reply["count"]
+    return Check("grouping", "info", detail + ". Fix: ask your agent to group your memories (the anymem skill's grouping run).")
 
 
 RULE_RECALLS = 10  # ponytail: a fixed bar, a setting when someone's store needs a different one
@@ -458,7 +478,7 @@ def diagnose(probe: bool = False, interval: float = PROBE_INTERVAL, window: floa
     if online:
         checks.append(_usage_check(s))
         checks.append(_backup_check(s))
-        for extra in (_subjects_check(s), _rules_check(s)):
+        for extra in (_subjects_check(s), _grouping_check(s), _rules_check(s)):
             if extra:
                 checks.append(extra)
     else:

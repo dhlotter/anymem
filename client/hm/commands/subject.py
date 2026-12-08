@@ -1,8 +1,10 @@
-"""`subject.py list | show SLUG | add KIND SLUG NAME | set SLUG FIELD VALUE | kind SLUG KIND | alias SLUG NAME | scope SLUG shared|private | retire SLUG | accept SLUG | dismiss SLUG`:
+"""`subject.py list | show SLUG | add KIND SLUG NAME | set SLUG FIELD VALUE | kind SLUG KIND | alias SLUG NAME | scope SLUG shared|private | retire SLUG | accept SLUG | dismiss SLUG | unlinked | link SLUG ID... | fold FROM INTO`:
 the things memories are about (a person, a pet, a car, a project) and the short brief that describes each one. Make or change one only
 when the person asks. The Worker writes the card memory, never write one by hand.
-The system proposes subjects on its own (status proposed), and with SUBJECTS_AUTO_ACCEPT on it accepts a named person, pet, asset, product or
-project itself. Otherwise only the person decides: accept and dismiss are theirs to run, never the agent's."""
+The person makes subjects, usually in a grouping run in a session (unlinked, then link and fold, see the skill). The Worker links new
+memories to them by itself. Only with SUBJECTS_PROPOSE on does it propose subjects too (status proposed), and with SUBJECTS_AUTO_ACCEPT on
+as well it accepts a named person, pet, asset, product or project itself. Otherwise only the person decides: accept and dismiss are theirs
+to run, never the agent's."""
 from __future__ import annotations
 
 import re
@@ -53,6 +55,17 @@ def register(parser):
     accept.add_argument("slug", metavar="SLUG")
     dismiss = sub.add_parser("dismiss", help="the person's click: turn a proposed subject down, its slug stays taken (never run by the agent)")
     dismiss.add_argument("slug", metavar="SLUG")
+    unl = sub.add_parser("unlinked", help="memories with no subject in use, newest first, a page at a time, for a grouping run (admin token)")
+    unl.add_argument("--days", type=int, help="only memories from the last N days, default all")
+    unl.add_argument("--limit", type=int, default=200, help="memories in a page, at most 500, default 200")
+    unl.add_argument("--cursor", help="the next page, as the last line of the one before gave it")
+    unl.add_argument("--count", action="store_true", help="only the counts, no memories")
+    lnk = sub.add_parser("link", help="link memories to a subject as the person's own links")
+    lnk.add_argument("slug", metavar="SLUG")
+    lnk.add_argument("ids", metavar="ID", nargs="+", help="memory ids, as unlinked or show print them")
+    fold = sub.add_parser("fold", help="move a subject's members and aliases into another one and retire it")
+    fold.add_argument("source", metavar="FROM")
+    fold.add_argument("target", metavar="INTO")
 
 
 def _one_line(text) -> str:
@@ -191,5 +204,87 @@ def _dismiss(ns) -> int:
     return _decide(ns, "dismiss", "dismissed")
 
 
+# Tags the system writes on its own. They say nothing about what a memory is about, so a grouping run does not need them.
+SYSTEM_TAGS = ("auto-capture", "duplicate-candidate", "capsule", "subject")
+SYSTEM_TAG_PREFIXES = ("captured-by:", "session:", "subject:", "subject-kind:", "subject-source:")
+
+
+def _tags(tags) -> str:
+    keep = [str(t) for t in tags or [] if str(t) not in SYSTEM_TAGS and not str(t).startswith(SYSTEM_TAG_PREFIXES)]
+    return ("  #" + " #".join(_one_line(t) for t in keep)) if keep else ""
+
+
+def _unlinked(ns) -> int:
+    query = {"limit": 1 if ns.count else ns.limit}
+    if ns.days:
+        query["days"] = ns.days
+    if ns.cursor:
+        query["cursor"] = ns.cursor
+    page = api.request("GET", "/admin/subjects/unlinked?" + urlencode(query), timeout=60)
+    since = page.get("since_group")
+    after = f", {int(since.get('count') or 0)} of them since the last grouping run" if since else ", and no grouping run yet"
+    if not ns.count:
+        for m in page.get("memories") or []:
+            desc = _one_line(m.get("description") or "")
+            print(f"{_one_line(m.get('id'))}  {_one_line(m.get('name') or '(unnamed)')}  {desc[:160]}{_tags(m.get('tags'))}")
+        skill.note_ids([m.get("id") for m in page.get("memories") or [] if m.get("id")])
+    print(f"{int(page.get('count') or 0)} memories have no subject{after}.")
+    if page.get("next_cursor") and not ns.count:
+        print(f"next page: --cursor '{page['next_cursor']}'")
+    return 0
+
+
+def _link_all(card: str, ids) -> "tuple[int, int, list]":
+    made, had, failed = 0, 0, []
+    for mid in ids:
+        try:
+            created = api.request("POST", "/link", {"source_id": mid, "target_id": card, "type": "about"}, timeout=30).get("created")
+        except api.ApiError as err:
+            failed.append(f"{mid} ({err.message})")
+            continue
+        made, had = (made + 1, had) if created else (made, had + 1)
+    return made, had, failed
+
+
+def _report(slug: str, made: int, had: int, failed: list) -> int:
+    print(f"linked {made} to {slug}" + (f", {had} already were" if had else ""))
+    for f in failed:
+        print(f"not linked: {f}", file=sys.stderr)
+    return 1 if failed else 0
+
+
+def _link(ns) -> int:
+    card = _get(ns.slug).get("id")
+    if not card:
+        return _refuse(f"no subject {ns.slug}.")
+    return _report(ns.slug, *_link_all(card, ns.ids))
+
+
+def _fold(ns) -> int:
+    if ns.source == ns.target:
+        return _refuse("FROM and INTO are the same subject.")
+    src, dst = _get(ns.source), _get(ns.target)
+    if not src.get("id") or not dst.get("id"):
+        return _refuse(f"no subject {ns.source if not src.get('id') else ns.target}.")
+    # A shared subject that took in a private one's members would show them to every device.
+    if src.get("scope") != dst.get("scope"):
+        return _refuse(f"{ns.source} is {src.get('scope')} and {ns.target} is {dst.get('scope')}. Make their scopes match first.")
+    members = [m["id"] for m in src.get("members") or [] if m.get("id")]
+    # ponytail: GET /subject lists at most 200 members, so a bigger subject is refused, not moved in part. A paged member route lifts this.
+    if int(src.get("member_count") or 0) > len(members):
+        return _refuse(f"{ns.source} has {src.get('member_count')} members and only {len(members)} can be read at once, so it cannot be folded whole.")
+    code = _report(ns.target, *_link_all(dst["id"], members))
+    if code:
+        return _refuse(f"{ns.source} was not retired, because some members did not move. Run fold again.")
+    have = [str(a) for a in dst.get("aliases") or []]
+    # The aliases move. The name and slug do not, because a short name such as play would link every memory that says it.
+    new = [a for a in (str(x) for x in src.get("aliases") or []) if a not in have]
+    if new:
+        _update(ns.target, aliases=have + new)
+    _update(ns.source, status="retired")
+    print(f"retired {ns.source}" + (f", aliases moved: {', '.join(new)}" if new else "") + f". Its name {_one_line(src.get('name') or ns.source)} was not made an alias, add it with alias if it is specific enough.")
+    return 0
+
+
 def run(ns):
-    return {"list": _list, "show": _show, "add": _add, "set": _set, "alias": _alias, "kind": _kind, "scope": _scope, "retire": _retire, "accept": _accept, "dismiss": _dismiss}[ns.subject_action](ns)
+    return {"list": _list, "show": _show, "add": _add, "set": _set, "alias": _alias, "kind": _kind, "scope": _scope, "retire": _retire, "accept": _accept, "dismiss": _dismiss, "unlinked": _unlinked, "link": _link, "fold": _fold}[ns.subject_action](ns)

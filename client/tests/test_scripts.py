@@ -338,6 +338,37 @@ rc, out, err = run("subject", "dismiss", "zed")
 check("subject dismiss posts the slug and prints one line", rc == 0 and last()[:3] == ("POST", "/subject/dismiss", {"slug": "zed"}) and out.strip() == "dismissed zed")
 rc, out, err = run("subject", "dismiss", "nobody")
 check("dismissing a slug with no subject is a plain error, exit 1", rc == 1 and "No subject" in err)
+
+# a grouping run: unlinked reads, link and fold write the person's own links
+srv.replies["GET /admin/subjects/unlinked"] = (200, {"ok": True, "days": 3650, "limit": 200, "count": 7, "since_group": {"at": 5, "count": 3}, "next_cursor": "90:" + ID2,
+    "memories": [{"id": ID, "name": "play-console-review", "description": "The review   takes a week", "project": "", "tags": ["auto-capture", "captured-by:codex", "release"], "created_at": 99},
+                 {"id": ID2, "name": "", "description": "", "project": "", "tags": [], "created_at": 90}]})
+rc, out, err = run("subject", "unlinked", "--days", "30", "--limit", "2")
+lines_out = out.splitlines()
+check("unlinked asks the admin route with days and limit", rc == 0 and last()[1].startswith("/admin/subjects/unlinked") and query(last()[1]) == {"limit": ["2"], "days": ["30"]})
+check("unlinked prints id, name, description and only the tags a person wrote", lines_out[0] == f"{ID}  play-console-review  The review takes a week  #release" and lines_out[1] == f"{ID2}  (unnamed)  ")
+check("unlinked ends with the counts and the next page", lines_out[2] == "7 memories have no subject, 3 of them since the last grouping run." and lines_out[3] == f"next page: --cursor '90:{ID2}'")
+rc, out, err = run("subject", "unlinked", "--count")
+check("unlinked --count asks for one memory and prints only the counts", rc == 0 and query(last()[1]) == {"limit": ["1"]} and out.strip() == "7 memories have no subject, 3 of them since the last grouping run.")
+srv.replies.pop("GET /admin/subjects/unlinked")
+
+srv.subjects.append({"id": "card-play-0000-0000-0000-000000000000", "slug": "play", "kind": "topic", "status": "active", "scope": "shared", "name": "play", "aliases": ["google play"], "fields": {}, "brief": "", "updated_at": 1})
+srv.subjects.append({"id": "card-mm-0000-0000-0000-000000000000", "slug": "mm", "kind": "product", "status": "active", "scope": "shared", "name": "MM", "aliases": ["mm app"], "fields": {}, "brief": "", "updated_at": 1})
+rc, out, err = run("subject", "link", "play", ID, ID2)
+check("link posts one about link per memory to the subject's card and counts them", rc == 0 and out.strip() == "linked 2 to play"
+      and [r[2] for r in srv.requests if r[1] == "/link"] == [{"source_id": i, "target_id": "card-play-0000-0000-0000-000000000000", "type": "about"} for i in (ID, ID2)])
+rc, out, err = run("subject", "link", "play", ID)
+check("a link that exists is counted, not made again", rc == 0 and out.strip() == "linked 0 to play, 1 already were")
+rc, out, err = run("subject", "link", "nobody", ID)
+check("link to a slug with no subject is a plain error", rc == 1 and "No such subject" in err and "Traceback" not in err)
+rc, out, err = run("subject", "fold", "play", "mm")
+check("fold links every member to INTO", sorted(r[2]["source_id"] for r in srv.requests if r[1] == "/link") == sorted([ID, ID2]) and all(r[2]["target_id"] == "card-mm-0000-0000-0000-000000000000" for r in srv.requests if r[1] == "/link"))
+check("fold moves the aliases, not the name, and retires FROM", rc == 0 and {"slug": "mm", "aliases": ["mm app", "google play"]} in [r[2] for r in srv.requests if r[1] == "/subject/update"]
+      and last()[2] == {"slug": "play", "status": "retired"} and "retired play, aliases moved: google play" in out and "Its name play was not made an alias" in out)
+rc, out, err = run("subject", "fold", "pip", "mm")
+check("fold refuses a private subject into a shared one before anything is sent", rc == 2 and "private" in err and [r[0] for r in srv.requests] == ["GET", "GET"])
+rc, out, err = run("subject", "fold", "mm", "mm")
+check("fold into itself is refused before anything is sent", rc == 2 and srv.requests == [])
 rc, out, err = run("subject", "--help")
 check("the help names accept and dismiss as the person's clicks", "accept" in out and "dismiss" in out and "never run by the agent" in out)
 rc, out, err = run("subject", "list", "--status", "proposed")
