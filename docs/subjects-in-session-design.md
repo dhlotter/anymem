@@ -37,16 +37,16 @@ Upgrading changes behaviour for a store that has `SUBJECTS_AUTO` on today: it st
 A new section of the anymem skill, run when you ask ("group my memories", "anymem group"). It runs in pages, so a store of 3,000 memories does not have to fit in one context.
 
 1. **Read the subjects.** `subject.py list` gives the active ones with their aliases and member counts.
-2. **Read memories with no subject.** A new command, `subject.py unlinked`, prints one line per memory with no live `about` link: a short id, the name, the description and the tags, 200 lines a page, newest first. `--days N` limits it to recent ones for later runs. This needs one Worker read route, `GET /subjects/unlinked`, admin token only, since a device that cannot see private subjects must not learn which memories have none.
+2. **Read memories with no subject.** A new command, `subject.py unlinked`, prints one line per memory with no live `about` link: the id, the name, the description and the tags, 200 lines a page, newest first. `--days N` limits it to recent ones for later runs. This needs one Worker read route, `GET /admin/subjects/unlinked`, admin token only, since a device that cannot see private subjects must not learn which memories have none.
 3. **Propose in chat.** For each page the agent writes a numbered list:
    1. Add these memories to an existing subject, with the names.
    2. Make a new subject, with kind, name, aliases and the members.
-   3. Fold a subject into another (play into messagemirror). Its members move, its name and aliases become aliases of the target, and it is retired.
+   3. Fold a subject into another (play into messagemirror). Its members and aliases move to the target, and it is retired. Its name is not made an alias, because a short name such as play would link every memory that says it; add it with `alias` when it is specific.
    4. Leave the rest. Most memories are not about a subject, and that is fine.
 4. **You answer** with the numbers to do, as with any other list.
 5. **Apply.** `subject.py add`, `alias` and `kind` exist. Two new commands do the rest:
    - `subject.py link SLUG ID...` links many memories to one subject, one `POST /link` call each, as a person's link.
-   - `subject.py fold FROM INTO` moves the members, copies the name and aliases, and retires FROM.
+   - `subject.py fold FROM INTO` moves the members and the aliases, and retires FROM.
 6. **Finish with the backfill.** `scripts/subjects-replay.mjs --apply` links older memories that name the new aliases, so a new subject fills from the whole store, not only from what the agent read.
 
 The links the agent makes are person links, not system links. The privacy rule is the same as for any link: a memory linked to a private subject stays hidden from a closed device.
@@ -70,7 +70,7 @@ The Status filter starts at "everything but retired", so the screen shows active
 
 One release, after the 2.4.0 soak, together with the held redactor fix.
 
-1. Worker: the switch, the retire gate, `GET /subjects/unlinked`, the screen default. Tests: with the switch off a hint proposes nothing, clustering is skipped, a name still links, the retire step skips. With it on, today's tests pass unchanged.
+1. Worker: the switch, the retire gate, `GET /admin/subjects/unlinked`, the screen default. Tests: with the switch off a hint proposes nothing, clustering is skipped, a name still links, the retire step skips. With it on, today's tests pass unchanged.
 2. Client: `subject.py unlinked`, `link` and `fold`, and the skill section, plus tests for each command.
 3. Doctor: the subjects line says `proposals off` or `proposals on`.
 4. Live, after deploy: the doctor shows `proposals off`, the next nightly run proposes nothing, and a first grouping run with you folds play into messagemirror and fills the subjects you choose.

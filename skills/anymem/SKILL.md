@@ -1,6 +1,6 @@
 ---
 name: anymem
-description: Shared memory for coding agents, on the user's own Cloudflare account. Use when the user asks to remember, recall, forget or correct something, asks what you know about them, a project or a past decision ("do you remember", "what did we decide", "what do you know about"), says "remember this", "forget that" or "that is wrong", or when a fact should outlive this session (a correction, a confirmed decision, a preference with its reason, or where an outside resource lives). Also covers doctor checks and local backups.
+description: Shared memory for coding agents, on the user's own Cloudflare account. Use when the user asks to remember, recall, forget or correct something, asks what you know about them, a project or a past decision ("do you remember", "what did we decide", "what do you know about"), says "remember this", "forget that" or "that is wrong", or when a fact should outlive this session (a correction, a confirmed decision, a preference with its reason, or where an outside resource lives). Also covers subjects and the grouping run ("group my memories", "anymem group", what a memory is about), doctor checks and local backups.
 user-invocable: true
 ---
 
@@ -168,10 +168,10 @@ subject.py dismiss SLUG                # the person runs this, never you
 
 ### Grouping run
 
-The person makes subjects, and the Worker links each new memory to the ones that exist, by name, alias and nearest memories. A grouping run is how the person makes and fills them. Run it only when they ask ("group my memories", "anymem group"). The doctor's `grouping` line says how many memories have no subject since the last run. The judgment is yours, in this session: no model on the Worker decides what belongs together.
+The person makes subjects, and the Worker links each new memory to the ones that exist, by name, alias and nearest memories. A grouping run is how the person makes and fills them. Run it only when they ask ("group my memories", "anymem group"). It needs the admin token: with a device token `unlinked` and `fold` are refused, so tell the person and stop. The doctor's `grouping` line says how many memories have no subject since the last run. The judgment is yours, in this session: no model on the Worker decides what belongs together.
 
 1. **Read the subjects.** `subject.py list --status active` and `--status stale`. Note each one's name and aliases (`show`).
-2. **Read a page.** `subject.py unlinked` prints 200 memories with no subject, newest first, one line each: id, name, description and tags. Add `--days N` to read only recent ones. Read one page at a time.
+2. **Read a page.** `subject.py unlinked` prints 200 memories with no subject, newest first, one line each: id, name, description and tags. A member of a private subject is never listed. `link` takes the first 8 characters of an id. Add `--days N` to read only recent ones. Read one page at a time.
 3. **Propose in chat, as a numbered list.** Per item, one of:
    1. Add memories to an existing subject. Name the subject and list the memory names.
    2. Make a new subject: kind, slug, display name, aliases, and the memories that start it. Only a thing with several memories and a clear name. A subject is broad, such as a product with everything about shipping it.
