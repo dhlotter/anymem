@@ -228,6 +228,16 @@ test("after an undo of a kind change, a name edit writes the kind tag along with
   assert.deepEqual([card.description, card.tags], ["product card for Field Notes", ["subject", "subject-kind:product", "subject:fieldnotes"]]);
 });
 
+test("a card whose other tags fill every place says why a name edit cannot write its kind tag", async () => {
+  const app = await createApp();
+  const { id } = await add(app, { slug: "fieldnotes", kind: "project", name: "Fieldnotes" });
+  const tags = Array.from({ length: 50 }, (_, i) => `note-${i}`);
+  await app.env.DB.batch([app.env.DB.prepare("DELETE FROM memory_tags WHERE memory_id = ?").bind(id), ...tags.map((t) => app.env.DB.prepare("INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)").bind(id, t))]);
+  const res = await post(app, "/subject/update", { slug: "fieldnotes", name: "Field Notes" });
+  assert.deepEqual([res.status, res.json.code], [400, "bad_tag"]);
+  assert.match(res.json.error ?? res.json.message ?? "", /subject-kind tag does not fit/);
+});
+
 test("a fields write between a kind change's read and its batch makes the kind change a stale_update, and the kind stays", async () => {
   const app = await createApp();
   const { id } = await add(app, { slug: "beta", kind: "project", name: "Beta" });

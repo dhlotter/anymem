@@ -3,7 +3,7 @@
 // A memory is a member when an `about` link runs from it to the card.
 import { badRequest, conflict, notFound } from "../http.js";
 import { createStore } from "../memory/store.js";
-import { parseMemory } from "../memory/parse.js";
+import { MAX_TAGS, parseMemory } from "../memory/parse.js";
 import { LIVE } from "../system.js";
 import { DROP_PRIVATE_EVIDENCE_SQL, SHED_ON_SHARE_SQL } from "./private.js";
 
@@ -250,7 +250,10 @@ export function createSubjectStore(db, now = Date.now) {
       const own = written ? [db.prepare("DELETE FROM links WHERE source_id = ? AND link_type = 'derived_from'").bind(id)] : [];
       // The kind is in the card's description and its subject-kind tag, so every new version of the card writes both with the row's
       // kind, and a name or brief edit after an undo cannot leave the tag behind. Its other tags stay.
-      const tags = [...cardTags.filter((t) => !t.startsWith("subject-kind:")), `subject-kind:${kind}`];
+      const others = cardTags.filter((t) => !t.startsWith("subject-kind:"));
+      // The kind tag needs a place. A card whose other tags fill every place lost its kind tag by hand, and the edit says so.
+      if (maybeCard && others.length >= MAX_TAGS && !cardTags.includes(`subject-kind:${kind}`)) throw badRequest(`This card has ${others.length} other tags, so its subject-kind tag does not fit. Remove one and retry.`, "bad_tag");
+      const tags = [...others, `subject-kind:${kind}`];
       set.updated_at = at;
       const columns = Object.keys(set);
       // The kind and the fields were checked against each other as they were read. When either changes, the row must still hold what was

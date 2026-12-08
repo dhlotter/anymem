@@ -363,3 +363,16 @@ test("a page returns the start it used, cut to the Worker's clock, and the windo
   assert.equal(fresh.json.before, undefined);
   assert.ok(!fresh.json.memories.some((m) => m.id === old));
 });
+
+test("a page that ends on an imported id with dots, a colon and a space gives a cursor the next page accepts", async () => {
+  const { app } = await world();
+  const ids = [];
+  for (let i = 0; i < 5; i++) ids.push(await mem(app, THIRTY_WORDS.slice(i).join(" "), { ageDays: i / 10 }));
+  await app.env.DB.prepare("UPDATE memories SET id = ? WHERE id = ?").bind("notes.v1:a b", ids[3]).run();
+  const first = await app.call(`${PATH}?days=1&limit=4`);
+  assert.equal(first.status, 200);
+  assert.equal(first.json.memories.at(-1).id, "notes.v1:a b");
+  const next = await app.call(`${PATH}?days=1&limit=4&cursor=${encodeURIComponent(first.json.next_cursor)}`);
+  assert.equal(next.status, 200, JSON.stringify(next.json));
+  assert.deepEqual(next.json.memories.map((m) => m.id), [ids[4]]);
+});

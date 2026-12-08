@@ -20,7 +20,9 @@ export const PAGE_DEFAULT = 3;
 export const PAGE_MAX = 4;
 const SNIPPET_CHARS = 160;
 const ORIGINS = ["capture", "explicit", "import"];
-const CURSOR = /^(\d{1,16}):([\w-]{1,64})$/;
+// The id part is any memory id the store accepts (an imported one may hold dots, colons or spaces), so every cursor this route
+// gives out parses back. created_at is digits, so the first colon ends it.
+const CURSOR = /^(\d{1,16}):([\s\S]{1,64})$/;
 
 const snippetOf = (body) => {
   const text = String(body ?? "").replace(/\s+/g, " ").trim();
