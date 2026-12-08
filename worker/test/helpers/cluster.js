@@ -20,7 +20,7 @@ export class VectorizeWithGet extends FakeVectorize {
 
 /** An app with both flags on (or the ones given) and the index that has getByIds. */
 export async function clusterApp(env = {}) {
-  const app = await createApp({ env: { SUBJECTS: "on", SUBJECTS_AUTO: "on", ...env } });
+  const app = await createApp({ env: { SUBJECTS: "on", SUBJECTS_AUTO: "on", SUBJECTS_PROPOSE: "on", ...env } });
   app.env.VECTORIZE = new VectorizeWithGet();
   return app;
 }

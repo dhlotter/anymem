@@ -28,7 +28,7 @@
 import { auditStatement } from "../audit.js";
 import { createStore } from "../memory/store.js";
 import { BRIEF_FORMAT, buildBrief, checkBrief, MAX_IDS, MAX_LINES, memberHash, NEWEST_MEMBERS, OLDEST_MEMBERS, renderBrief, withBrief } from "../subjects/brief.js";
-import { briefsOn } from "../subjects/auto.js";
+import { briefsOn, proposeOn } from "../subjects/auto.js";
 import { nameOf } from "../subjects/store.js";
 import { auditRow, CLEAR_COST, CLEARED, clearIneligible } from "../subjects/clear.js";
 
@@ -241,7 +241,8 @@ export async function briefsStep(env, { now, budget }) {
     const members = newest.get(row.id) ?? [];
     const hash = await hashOf(row, members);
     // The 60 days run from the last status change (accepting a proposal sets updated_at), not from when the subject was first made.
-    if (RETIRABLE_KINDS.has(row.kind) && (live.get(row.id) ?? 0) < RETIRE_BELOW && now() - Math.max(row.created_at, row.updated_at) > RETIRE_AFTER_MS) {
+    // Only while the system makes subjects: one the person made stays until the person retires it.
+    if (proposeOn(env) && RETIRABLE_KINDS.has(row.kind) && (live.get(row.id) ?? 0) < RETIRE_BELOW && now() - Math.max(row.created_at, row.updated_at) > RETIRE_AFTER_MS) {
       if (out.retired < MAX_RETIRES && has(RETIRE_COST + BUILD_COST)) {
         const started = now();
         await env.DB.batch([

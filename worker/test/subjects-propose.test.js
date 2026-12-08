@@ -15,7 +15,7 @@ const FAKE_KEY = "AKIA" + "ABCDEFGHIJKLMNOP";
 
 /** Plain objects, so a result can be compared with deepEqual. */
 const rows = async (...args) => (await plainRows(...args)).map((r) => ({ ...r }));
-const ON = { SUBJECTS: "on", SUBJECTS_AUTO: "on", SUBJECTS_HINT_MENTIONS: "1" };
+const ON = { SUBJECTS: "on", SUBJECTS_AUTO: "on", SUBJECTS_PROPOSE: "on", SUBJECTS_HINT_MENTIONS: "1" };
 const PIP = "Pip is my dog, a small brown beagle who hates thunder.";
 const PIP_HINT = { name: "Pip", kind: "pet" };
 const post = (app, path, body, opts = {}) => app.call(path, { method: "POST", body, ...opts });
@@ -304,7 +304,7 @@ test("a hint for a subject that already exists makes no second one, its memory b
 
 // ---------------------------------------------------------------- noise: how many mentions make a proposal, and one thing under two names
 
-const DEFAULT_ON = { SUBJECTS: "on", SUBJECTS_AUTO: "on" };
+const DEFAULT_ON = { SUBJECTS: "on", SUBJECTS_AUTO: "on", SUBJECTS_PROPOSE: "on" };
 const candidateNames = async (app) => Object.keys(JSON.parse((await rows(app, "SELECT value FROM meta WHERE key = 'hint_candidates'"))[0]?.value ?? "{}"));
 
 test("by default the first memory that names a subject only remembers it, the second makes the proposal with both as evidence", async () => {

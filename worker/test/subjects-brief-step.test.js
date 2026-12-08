@@ -14,7 +14,7 @@ import { createProposed } from "../subjects/propose.js";
 import { KINDS } from "../subjects/store.js";
 import { BRIEF_FORMAT, memberHash } from "../subjects/brief.js";
 
-const ON = { SUBJECTS: "on", SUBJECTS_AUTO: "on", SUBJECTS_HINT_MENTIONS: "1", SUBJECTS_BRIEFS: "on" };
+const ON = { SUBJECTS: "on", SUBJECTS_AUTO: "on", SUBJECTS_PROPOSE: "on", SUBJECTS_HINT_MENTIONS: "1", SUBJECTS_BRIEFS: "on" };
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
 
 /** A subject with its members, written straight to the store. @returns {Promise<{card: string, ids: string[]}>} */
@@ -567,6 +567,16 @@ test("a person, a pet and an asset are never retired for having few members, a p
   await run(app);
   for (const s of kept) assert.notEqual((await subjectRow(app, s.card)).status, "retired");
   for (const s of faded) assert.equal((await subjectRow(app, s.card)).status, "retired");
+});
+
+test("with SUBJECTS_PROPOSE off a small old subject is not retired, because the person made it", async () => {
+  const { SUBJECTS_PROPOSE, ...off } = ON;
+  const app = await world(off);
+  const s = await subject(app, "old-project", ["One memory."], { kind: "project" });
+  app.clock.t += 61 * DAY;
+  model(app);
+  assert.equal((await run(app)).out.retired, 0);
+  assert.equal((await subjectRow(app, s.card)).status, "active");
 });
 
 test("a subject with fewer than 3 live members that is over 60 days old is retired, and nothing else is", async () => {

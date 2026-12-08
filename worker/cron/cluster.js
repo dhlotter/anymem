@@ -11,7 +11,7 @@
 //
 // A group that fails the cohesion check is remembered for a week (the meta table, one small JSON value), so the same loose
 // groups do not use the night's few checks again and again while a good smaller group is never looked at.
-import { autoOn } from "../subjects/auto.js";
+import { proposeOn } from "../subjects/auto.js";
 import { LIVE } from "../system.js";
 import { MAX_PROPOSED, createProposed } from "../subjects/propose.js";
 import { isGeneric, plainName, slugOf as proposedSlug } from "../subjects/hint.js";
@@ -328,7 +328,7 @@ const countOf = (list) => list.reduce((acc, d) => ({ ...acc, [d.reason]: (acc[d.
  * @param {{now: () => number, budget: {has: (n?: number) => boolean, left: () => number}, propose?: Function}} ctx propose replaces createProposed, for tests
  */
 export async function clusterStep(env, { now, budget, propose }) {
-  if (!autoOn(env)) return { skipped: "off" };
+  if (!proposeOn(env)) return { skipped: "off" };
   const r = await planClusters(env, { now, budget, apply: true, propose });
   return { memories: r.memories, groups: r.groups, checked: r.checked, proposed: r.proposed.length, slugs: r.proposed, skipped_budget: r.skipped_budget, failed: r.failed, dropped: countOf(r.dropped) };
 }

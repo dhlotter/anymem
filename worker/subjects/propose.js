@@ -9,7 +9,7 @@ import { parseMemory } from "../memory/parse.js";
 import { createStore } from "../memory/store.js";
 import { indexMemories } from "../search/indexer.js";
 import { readsAsInstruction, screenExplicit } from "../write/screen.js";
-import { autoAcceptOn, autoOn } from "./auto.js";
+import { autoAcceptOn, proposeOn } from "./auto.js";
 import { cleanHint, HINT_ORIGINS, isGeneric, mentions, plainName, slugOf } from "./hint.js";
 import { DROP_PRIVATE_EVIDENCE_SQL } from "./private.js";
 import { checkName, createSubjectStore, KINDS, PROPOSED_BRIEF } from "./store.js";
@@ -301,7 +301,7 @@ async function writeCandidates(db, candidates) {
  * @returns {Promise<{ok: boolean, reason?: string}>}
  */
 export async function proposeFromHint(env, { memoryId, hint, now }) {
-  if (!autoOn(env)) return { ok: false, reason: "off" };
+  if (!proposeOn(env)) return { ok: false, reason: "off" };
   const clean = cleanHint(hint);
   if (!clean) return { ok: false, reason: "bad_hint" };
   let waiting = 0;

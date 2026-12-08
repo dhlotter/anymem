@@ -1,10 +1,10 @@
 // What the write path does about subjects once the reply has gone: link the memory to the subjects it is about, record each
 // link in the audit trail, and when nothing matched and the extractor named a new subject, hand that name to the proposal step.
 // It never throws and it does nothing at all unless autoOn(env). A failure is counted and swallowed, the nightly job and
-// the person's own clicks do not depend on it.
+// the person's own clicks do not depend on it. A hint becomes a proposal only with SUBJECTS_PROPOSE on as well.
 import { auditStatement } from "../audit.js";
 import { assignMemory } from "./assign.js";
-import { autoOn } from "./auto.js";
+import { autoOn, proposeOn } from "./auto.js";
 import { clearCiting } from "./clear.js";
 import { SHED_SHARED_SQL } from "../memory/store.js";
 import { SEES_PRIVATE_SQL } from "./private.js";
@@ -95,7 +95,7 @@ export async function afterSubjects(env, { id, content, name, neighbours = [], h
     // A hint proposes a new subject only when the memory was linked to nothing. A device that may not see private subjects never proposes:
     // whether the name "exists" or not would tell it whether a private subject has that name. The proposal step also leaves a memory alone
     // that already has an about link, because a link to a new shared card could make a private memory visible.
-    if (hint && !assigned && !(await isClosedDevice(env, actor))) {
+    if (hint && !assigned && proposeOn(env) && !(await isClosedDevice(env, actor))) {
       await (propose ?? proposeFromHint)(env, { memoryId: id, hint, now });
     }
   } catch {

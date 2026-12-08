@@ -316,7 +316,7 @@ test("a night with one candidate: three reads, one vector call and the proposal"
 // ------------------------------------------------------------------ the flags
 
 test("with either flag off the step does nothing at all", async () => {
-  for (const env of [{ SUBJECTS_AUTO: undefined }, { SUBJECTS: undefined }, { SUBJECTS_AUTO: "off" }, { SUBJECTS: "off" }]) {
+  for (const env of [{ SUBJECTS_AUTO: undefined }, { SUBJECTS: undefined }, { SUBJECTS_AUTO: "off" }, { SUBJECTS: "off" }, { SUBJECTS_PROPOSE: undefined }, { SUBJECTS_PROPOSE: "off" }]) {
     const app = await clusterApp(env);
     await group(app, { n: 5, topic: "corolla", tag: "corolla" });
     await indexAll(app);
