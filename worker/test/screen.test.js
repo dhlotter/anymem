@@ -26,6 +26,8 @@ const secrets = {
   "a base64 run": `${"AbCd1234".repeat(4)}+/=`,
   "an AWS style secret key with slashes": `wJalrXUtnFEMI/${"K7MDENG"}/bPxRfiCYEXAMPLEKEY`,
   "a slash run with a part mixing letters and digits": "/srv/notes/vault/areas/Ab3dE5fG7h/2017",
+  "a secret whose digits sit in their own slash part": "abcDEFghiJKLmnoPQR/1234567/MNOpqrSTUvwxYZ", // gitleaks:allow, made up
+  "another secret split at slashes": "mXhbqSyQ/oqCDJoBV/oGJZyRHuyfPPedcWsShm/3", // gitleaks:allow, made up
 };
 
 test("secret shapes from the client redactor are found", () => {
