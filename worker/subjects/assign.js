@@ -8,6 +8,7 @@
 // Budget: one read for the candidate subjects, one for the neighbours' memberships, one for the pairs already linked or
 // rejected. At most 3 reads, and the 4th call of the whole step is the write batch in after.js.
 import { SEES_PRIVATE_SQL } from "./private.js";
+import { nameOf } from "./store.js";
 
 export const MIN_ALIAS_CHARS = 3;
 /** A slug, name or alias of exactly 2 characters matches only as a body signal that needs corroboration, never on its own and never in a name. */
@@ -32,8 +33,6 @@ const WORD = /[\p{L}\p{N}_]/u;
 const round2 = (n) => Math.round(n * 100) / 100;
 const fold = (s) => s.toLowerCase().replace(/\s+/g, " ").trim();
 
-/** The display name sits in the card's description after "<kind> card for ". A hand edited card falls back to the slug. */
-const nameOf = (row) => (row.description.startsWith(`${row.kind} card for `) ? row.description.slice(`${row.kind} card for `.length) : row.slug);
 
 /** True when term appears in text with no letter, digit or underscore next to it. Both are already folded. */
 function hasWord(text, term) {
@@ -65,11 +64,13 @@ function termsOf(row) {
  * Decide the subjects of one memory. Reads only. dry is accepted so a caller can say it in the call, the result is the same.
  * A device that may not see private subjects (actor) is never given one, so a capture cannot find out that a private
  * subject exists by seeing its own memory disappear. The neighbours must already be cut to the ones the writer may see.
+ * sharedOnly leaves private subjects out for any writer: the backfill does not know which device wrote an old memory.
+ * votesBefore counts only the memberships made before that time, so a backfill walk is not steered by the links it made itself.
  * @param {{DB: any}} env
- * @param {{id: string, content: string, name?: string, neighbours?: {id: string, similarity: number}[], origin?: string | null, actor?: {kind: string, id: string}, now?: () => number, dry?: boolean}} f
+ * @param {{id: string, content: string, name?: string, neighbours?: {id: string, similarity: number}[], origin?: string | null, actor?: {kind: string, id: string}, now?: () => number, dry?: boolean, sharedOnly?: boolean, votesBefore?: number}} f
  * @returns {Promise<Assignment>}
  */
-export async function assignMemory(env, { id, content, name = "", neighbours = [], origin = null, actor }) {
+export async function assignMemory(env, { id, content, name = "", neighbours = [], origin = null, actor, sharedOnly = false, votesBefore }) {
   const out = { links: [], ambiguous: [], ambiguous_ids: [], private_ids: [], skipped: null };
   if (origin && NOT_ASSIGNED_ORIGINS.includes(origin)) return { ...out, skipped: "origin" };
   const text = fold(String(content ?? "").slice(0, MAX_TEXT_CHARS));
@@ -80,8 +81,9 @@ export async function assignMemory(env, { id, content, name = "", neighbours = [
   const closed = actor?.kind === "device";
   const { results: rows } = await env.DB.prepare(
     `SELECT s.id, s.slug, s.kind, s.scope, s.aliases, m.description FROM subjects s JOIN memories m ON m.id = s.id
-     WHERE s.status IN ('active', 'stale') AND m.deleted_at IS NULL${closed ? ` AND (s.scope = 'shared' OR ${SEES_PRIVATE_SQL})` : ""} ORDER BY s.id LIMIT ${MAX_SUBJECTS}`,
-  ).bind(...(closed ? [actor.id] : [])).all();
+     WHERE s.status IN ('active', 'stale') AND m.deleted_at IS NULL${sharedOnly ? " AND s.scope = 'shared'" : closed ? ` AND (s.scope = 'shared' OR ${SEES_PRIVATE_SQL})` : ""}
+     ORDER BY s.scope = 'private' DESC, s.id LIMIT ${MAX_SUBJECTS}`,
+  ).bind(...(closed && !sharedOnly ? [actor.id] : [])).all();
   if (!rows.length) return { ...out, skipped: "no_subjects" };
   const subjects = new Map(rows.map((r) => [r.id, r]));
   if (subjects.has(id)) return { ...out, skipped: "card" };
@@ -121,7 +123,10 @@ export async function assignMemory(env, { id, content, name = "", neighbours = [
   const votes = new Map(); // subject id to {n, best}
   const near = neighbours.filter((n) => n.id !== id).slice(0, VOTE_WINDOW);
   if (near.length >= MIN_CORROBORATION) {
-    const { results: member } = await env.DB.prepare("SELECT source_id, target_id FROM links WHERE link_type = 'about' AND source_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(near.map((n) => n.id))).all();
+    const before = Number.isFinite(votesBefore) ? " AND created_at < ?" : "";
+    const { results: member } = await env.DB.prepare(`SELECT source_id, target_id FROM links WHERE link_type = 'about' AND source_id IN (SELECT value FROM json_each(?))${before}`)
+      .bind(JSON.stringify(near.map((n) => n.id)), ...(before ? [votesBefore] : []))
+      .all();
     for (const n of near) {
       for (const m of member) {
         if (m.source_id !== n.id || !subjects.has(m.target_id)) continue;
@@ -146,7 +151,7 @@ export async function assignMemory(env, { id, content, name = "", neighbours = [
 
   // 4. Pairs that are already linked, and pairs a person said no to.
   const { results: known } = await env.DB.prepare(
-    "SELECT l.target_id AS target_id, s.scope AS scope FROM links l LEFT JOIN subjects s ON s.id = l.target_id WHERE l.source_id = ? AND l.link_type = 'about' UNION ALL SELECT target_id, 'rejected' FROM link_rejections WHERE source_id = ? AND link_type = 'about'",
+    "SELECT l.target_id AS target_id, s.scope AS scope, s.status AS status, l.made_by AS made_by FROM links l LEFT JOIN subjects s ON s.id = l.target_id WHERE l.source_id = ? AND l.link_type = 'about' UNION ALL SELECT target_id, 'rejected', NULL, NULL FROM link_rejections WHERE source_id = ? AND link_type = 'about'",
   ).bind(id, id).all();
   const taken = new Set(known.map((k) => k.target_id));
   // A memory that belongs to a private subject, or is about to, stays private: a shared link would make every device able to read it,
@@ -157,7 +162,10 @@ export async function assignMemory(env, { id, content, name = "", neighbours = [
     .filter(([sid]) => !keepsPrivate || subjects.get(sid).scope === "private")
     .map(([sid, c]) => ({ subject_id: sid, slug: subjects.get(sid).slug, confidence: c.confidence, how: c.how }))
     .sort((a, b) => b.confidence - a.confidence || (a.slug < b.slug ? -1 : 1))
-    .slice(0, MAX_LINKS);
+    // MAX_LINKS is how many subjects the system puts a memory in, so a second run never adds a fourth. Only links to a subject in use
+    // count (a dismissed or waiting proposal does not), and when the memory turns private the system's shared links go, so then its
+    // private links and the shared links a person made (which stay) count.
+    .slice(0, Math.max(0, MAX_LINKS - known.filter((k) => (k.status === "active" || k.status === "stale") && (k.scope === "private" || (k.scope === "shared" && (!keepsPrivate || k.made_by !== "system")))).length));
   out.private_ids = out.links.filter((l) => subjects.get(l.subject_id).scope === "private").map((l) => l.subject_id);
   const left = [...tied].filter((sid) => !taken.has(sid)).sort((a, b) => (subjects.get(a).slug < subjects.get(b).slug ? -1 : 1));
   out.ambiguous = left.map((sid) => subjects.get(sid).slug);

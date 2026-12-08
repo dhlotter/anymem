@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { createApp } from "./helpers/app.js";
 import { DAY, row, rows, runNightly, seed } from "./helpers/maintenance.js";
 import { raw, UI_HEADERS } from "./helpers/ui.js";
+import { clearCiting } from "../subjects/clear.js";
 
 const post = (app, path, body, opts = {}) => app.call(path, { method: "POST", body, ...opts });
 const add = async (app, over = {}) => {
@@ -117,6 +118,141 @@ test("POST /subject/update merges fields, replaces aliases and moves status and 
   assert.equal((await post(app, "/subject/update", { id })).status, 400, "nothing to change");
   assert.equal((await post(app, "/subject/update", { slug: "nobody", status: "active" })).status, 404);
   assert.equal((await post(app, "/subject/update", { status: "active" })).status, 404);
+});
+
+test("POST /subject/update changes the kind, the card's description and tag follow, and a field the new kind lacks is refused", async () => {
+  const app = await createApp();
+  const { id } = await add(app, { slug: "fieldnotes", kind: "project", name: "Fieldnotes", fields: { what: "a notes app", owner: "me" } });
+  const refused = await post(app, "/subject/update", { slug: "fieldnotes", kind: "product" });
+  assert.deepEqual([refused.status, refused.json.code], [400, "bad_field"], "owner is not a field of a product, so nothing is lost");
+  assert.equal((await post(app, "/subject/update", { slug: "fieldnotes", kind: "gadget" })).json.code, "bad_kind");
+  const res = await post(app, "/subject/update", { slug: "fieldnotes", kind: "product", fields: { owner: null, url: "https://fieldnotes.example" } });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.deepEqual([res.json.subject.kind, res.json.subject.name, Object.keys(res.json.subject.fields).sort()], ["product", "Fieldnotes", ["brief_pinned", "url", "what"]]);
+  const card = (await app.call(`/entry?id=${id}`)).json.entry;
+  assert.equal(card.description, "product card for Fieldnotes");
+  assert.deepEqual(card.tags, ["subject", "subject-kind:product", "subject:fieldnotes"]);
+  assert.equal(card.body, "A small brown dog.", "the brief stays");
+});
+
+test("a kind change keeps the card's other tags, the slug, aliases, links and pin, and an undo of the card keeps the name", async () => {
+  const app = await createApp();
+  const { id } = await add(app, { slug: "fieldnotes", kind: "project", name: "Fieldnotes", aliases: ["field notes"] });
+  await app.env.DB.prepare("INSERT INTO memory_tags (memory_id, tag) VALUES (?, 'capsule:core')").bind(id).run();
+  const member = await note(app, "Fieldnotes went live on the store.");
+  await about(app, member, id);
+  const res = await post(app, "/subject/update", { slug: "fieldnotes", kind: "product" });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  const s = res.json.subject;
+  assert.deepEqual([s.slug, s.aliases, s.fields.brief_pinned?.value], ["fieldnotes", ["field notes"], "yes"]);
+  const card = (await app.call(`/entry?id=${id}`)).json.entry;
+  assert.deepEqual(card.tags, ["capsule:core", "subject", "subject-kind:product", "subject:fieldnotes"]);
+  assert.equal((await rows(app, "SELECT * FROM links WHERE source_id = ? AND target_id = ? AND link_type = 'about'", member, id)).length, 1);
+  // the card goes back to the version the kind change replaced, the row stays a product, and the name is still read
+  assert.equal((await post(app, "/undo", { id })).status, 200);
+  assert.equal((await app.call("/subject?slug=fieldnotes")).json.subject.name, "Fieldnotes");
+});
+
+test("null for a key that is neither held nor a field of the kind is refused, so a typo is not a silent 200", async () => {
+  const app = await createApp();
+  await add(app);
+  const res = await post(app, "/subject/update", { slug: "pip", fields: { speices: null } });
+  assert.deepEqual([res.status, res.json.code], [400, "bad_field"]);
+  assert.equal((await post(app, "/subject/update", { slug: "pip", fields: { breed: null } })).status, 200, "a field of the kind may be removed though it is not set");
+  const inherited = await post(app, "/subject/update", { slug: "pip", fields: { constructor: null } });
+  assert.deepEqual([inherited.status, inherited.json.code], [400, "bad_field"], "a name every object inherits is not a held field");
+});
+
+test("POST /subject with null for a key that is not a field of the kind is refused too", async () => {
+  const app = await createApp();
+  const res = await post(app, "/subject", { slug: "pip", kind: "pet", name: "Pip", fields: { speices: null } });
+  assert.deepEqual([res.status, res.json.code], [400, "bad_field"]);
+  assert.equal((await app.call("/subject?slug=pip")).status, 404, "nothing is stored");
+});
+
+// Runs `between` once, just before the kind change reads the card's tags, which is after the subject row was read and before the batch.
+const betweenRekindReads = (app, between) => {
+  const real = app.env.DB.prepare.bind(app.env.DB);
+  app.env.DB.prepare = (sql) => {
+    if (!sql.startsWith("SELECT tag FROM memory_tags WHERE memory_id = ?")) return real(sql);
+    app.env.DB.prepare = real;
+    const stmt = real(sql);
+    return { bind: (...args) => ({ all: async () => (await between(), stmt.bind(...args).all()) }) };
+  };
+  return () => { app.env.DB.prepare = real; };
+};
+
+test("a kind change whose card was cleared after the read is a stale_update, and the cleared card stays blank", async () => {
+  const app = await createApp();
+  const { id } = await add(app, { slug: "alpha", kind: "project", name: "Alpha", brief: "Secret text from a member." });
+  const member = await note(app, "Alpha note one.");
+  await app.env.DB.prepare("INSERT INTO links (source_id, target_id, link_type, made_by, created_at) VALUES (?, ?, 'derived_from', 'system', 1)").bind(id, member).run();
+  const restore = betweenRekindReads(app, async () => {
+    app.clock.t += 5;
+    await clearCiting(app.env, { ids: [member], now: () => app.clock.t, why: "member.gone", strict: true });
+  });
+  app.clock.t += 5;
+  const res = await post(app, "/subject/update", { slug: "alpha", kind: "product" });
+  restore();
+  assert.deepEqual([res.status, res.json.code], [409, "stale_update"]);
+  assert.equal((await row(app, id)).body, "", "the clear is not undone");
+  assert.equal((await rows(app, "SELECT kind FROM subjects WHERE id = ?", id))[0].kind, "project", "the row is rolled back with the card");
+});
+
+test("after an undo of a kind change, sending the kind the row holds writes the card's description and kind tag again", async () => {
+  const app = await createApp();
+  const { id } = await add(app, { slug: "fieldnotes", kind: "project", name: "Fieldnotes" });
+  app.clock.t += 5;
+  assert.equal((await post(app, "/subject/update", { slug: "fieldnotes", kind: "product" })).status, 200);
+  app.clock.t += 5;
+  assert.equal((await post(app, "/undo", { id })).status, 200);
+  const undone = (await app.call(`/entry?id=${id}`)).json.entry;
+  assert.deepEqual([undone.description, undone.tags], ["project card for Fieldnotes", ["subject", "subject-kind:project", "subject:fieldnotes"]], "the old card is back");
+  assert.equal((await app.call("/subject?slug=fieldnotes")).json.subject.kind, "product");
+  app.clock.t += 5;
+  assert.equal((await post(app, "/subject/update", { slug: "fieldnotes", kind: "product" })).status, 200);
+  const card = (await app.call(`/entry?id=${id}`)).json.entry;
+  assert.deepEqual([card.description, card.tags], ["product card for Fieldnotes", ["subject", "subject-kind:product", "subject:fieldnotes"]]);
+});
+
+test("after an undo of a kind change, a name edit writes the kind tag along with the card's description", async () => {
+  const app = await createApp();
+  const { id } = await add(app, { slug: "fieldnotes", kind: "project", name: "Fieldnotes" });
+  app.clock.t += 5;
+  assert.equal((await post(app, "/subject/update", { slug: "fieldnotes", kind: "product" })).status, 200);
+  app.clock.t += 5;
+  assert.equal((await post(app, "/undo", { id })).status, 200);
+  app.clock.t += 5;
+  assert.equal((await post(app, "/subject/update", { slug: "fieldnotes", name: "Field Notes" })).status, 200);
+  const card = (await app.call(`/entry?id=${id}`)).json.entry;
+  assert.deepEqual([card.description, card.tags], ["product card for Field Notes", ["subject", "subject-kind:product", "subject:fieldnotes"]]);
+});
+
+test("a card whose other tags fill every place says why a name edit cannot write its kind tag", async () => {
+  const app = await createApp();
+  const { id } = await add(app, { slug: "fieldnotes", kind: "project", name: "Fieldnotes" });
+  const tags = Array.from({ length: 50 }, (_, i) => `note-${i}`);
+  await app.env.DB.batch([app.env.DB.prepare("DELETE FROM memory_tags WHERE memory_id = ?").bind(id), ...tags.map((t) => app.env.DB.prepare("INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)").bind(id, t))]);
+  const res = await post(app, "/subject/update", { slug: "fieldnotes", name: "Field Notes" });
+  assert.deepEqual([res.status, res.json.code], [400, "bad_tag"]);
+  assert.match(res.json.error ?? res.json.message ?? "", /subject-kind tag does not fit/);
+  assert.equal((await post(app, "/subject/update", { slug: "fieldnotes", status: "retired" })).status, 200);
+  assert.equal((await post(app, "/subject/update", { slug: "fieldnotes", status: "active" })).status, 200, "bringing it back writes no card, so the tags do not matter");
+});
+
+test("a fields write between a kind change's read and its batch makes the kind change a stale_update, and the kind stays", async () => {
+  const app = await createApp();
+  const { id } = await add(app, { slug: "beta", kind: "project", name: "Beta" });
+  let between;
+  const restore = betweenRekindReads(app, async () => { between = await post(app, "/subject/update", { slug: "beta", fields: { owner: "me" } }); });
+  app.clock.t += 5;
+  const res = await post(app, "/subject/update", { slug: "beta", kind: "product" });
+  restore();
+  assert.equal(between.status, 200, JSON.stringify(between.json));
+  assert.deepEqual([res.status, res.json.code], [409, "stale_update"]);
+  const [saved] = await rows(app, "SELECT kind, fields FROM subjects WHERE id = ?", id);
+  assert.equal(saved.kind, "project", "a product has no owner, so the kind change must not land");
+  assert.equal(JSON.parse(saved.fields).owner.value, "me");
 });
 
 test("a new brief or name writes a new version of the card memory with the reason update", async () => {

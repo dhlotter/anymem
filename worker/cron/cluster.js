@@ -2,18 +2,19 @@
 // that share a name, and proposes a subject for a group of five or more. A proposal is only a question for the person
 // (a pending card), nothing is linked to a subject until they click Accept.
 //
-// The signals are free and deterministic. A group is a shared plain tag, a shared project, or a shared leading word of
-// the memory name. Then the vectors check that the group is really about one thing: the mean cosine of the members must
-// be 0.55 or more. A group that cannot be checked because the budget is gone is dropped and tried again tomorrow, it is
-// never proposed unchecked. A memory with an about link to any subject (a private one too) is not a candidate, so a
-// proposal never pulls a private subject's members into a shared one. At most three proposals a night, and none while the
-// cap of waiting proposals is reached.
+// The signals are free and deterministic. A group is a shared plain tag or a shared project. The leading word of a memory
+// name was a signal too until 2.4.0: it proposed words such as answer, read and push, which name nothing. Then the vectors
+// check that the group is really about one thing: the mean cosine of the members must be 0.55 or more. A group that cannot be
+// checked because the budget is gone is dropped and tried again tomorrow, it is never proposed unchecked. A memory with an
+// about link to a subject that is not retired (a private one too), or to a private subject even when retired, is not a candidate, so a proposal never pulls a private
+// subject's members into a shared one. At most three proposals a night, and none while the cap of waiting proposals is reached.
 //
 // A group that fails the cohesion check is remembered for a week (the meta table, one small JSON value), so the same loose
 // groups do not use the night's few checks again and again while a good smaller group is never looked at.
 import { autoOn } from "../subjects/auto.js";
 import { LIVE } from "../system.js";
 import { MAX_PROPOSED, createProposed } from "../subjects/propose.js";
+import { isGeneric, plainName, slugOf as proposedSlug } from "../subjects/hint.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const WINDOW_MS = 90 * DAY_MS;
@@ -31,7 +32,6 @@ export const DROP_DAYS = 7;
 const MEMO_KEEP_DAYS = 14;
 const MEMO_MAX = 200;
 const FETCH = 3000;
-const MIN_TOKEN = 4;
 const MAX_DROPPED = 50;
 
 // Subrequests. Three reads open the step (candidates, their tags, the subjects that exist), a check is one getByIds call,
@@ -46,9 +46,8 @@ const PROPOSE_COST = 10;
 // project column (the parser lifts it out of the tags), and status and kind are reserved the same way.
 const AUTO_TAG = /^(auto-capture|duplicate-candidate|subject|subject:.*|subject-kind:.*|captured-by:.*|session:.*|status:.*|project:.*|capsule:.*|capsule-slot:.*)$/;
 const TAG = /^[a-z][a-z0-9-]*$/;
-const TOKEN = /^[a-z][a-z0-9]*$/;
 
-// Words that open many capture names without naming a thing. Both a leading name word and a group name are checked against it.
+// Words that name nothing. A group name is checked against it.
 export const STOP = new Set(
   `about above across after again against all also always and any are around because before being below between both but can could
    did does doing down during each either else even ever every few for from further had has have having her here him his how into its
@@ -69,12 +68,6 @@ export function slugOf(text) {
   return slug.length >= 2 && slug.length <= 40 ? slug : null;
 }
 
-/** The first word of a memory name that can open a group, or null. */
-function leadToken(name) {
-  const token = (name ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).find(Boolean);
-  return token && token.length >= MIN_TOKEN && TOKEN.test(token) && !STOP.has(token) ? token : null;
-}
-
 const round2 = (n) => Math.round(n * 100) / 100;
 
 /** Mean cosine over every pair. Vectors are compared by angle, so a vector that is not unit length still counts fairly. */
@@ -93,9 +86,9 @@ export function cohesion(vectors) {
   return pairs ? sum / pairs : 0;
 }
 
-/** The memories no subject has claimed: live, captured or written by hand, recent, not a card, with no about link. */
+/** The memories no subject has claimed: live, captured or written by hand, recent, not a card, with no about link to a subject that is not retired, or to a private one (retiring keeps it private, and the proposer would never link the memory). A dismissed proposal keeps its evidence links, but they hold no memory back. */
 const CANDIDATES = `${LIVE} AND origin IN ('capture', 'explicit') AND created_at >= ?
-  AND NOT EXISTS (SELECT 1 FROM links l WHERE l.source_id = memories.id AND l.link_type = 'about')
+  AND NOT EXISTS (SELECT 1 FROM links l JOIN subjects s ON s.id = l.target_id WHERE l.source_id = memories.id AND l.link_type = 'about' AND (s.status <> 'retired' OR s.scope = 'private'))
   AND NOT EXISTS (SELECT 1 FROM memory_tags t WHERE t.memory_id = memories.id AND t.tag = 'subject')`;
 
 async function readCandidates(db, now) {
@@ -114,7 +107,7 @@ async function readCandidates(db, now) {
  */
 async function readState(db) {
   const [subjects, memo, waiting] = await db.batch([
-    db.prepare("SELECT slug, aliases FROM subjects"),
+    db.prepare("SELECT slug, aliases, status FROM subjects"),
     db.prepare("SELECT value FROM meta WHERE key = ?").bind(MEMO_KEY),
     db.prepare("SELECT COUNT(*) AS n FROM subjects WHERE status = 'proposed'"),
   ]);
@@ -140,11 +133,16 @@ function pruneMemo(memo, today) {
   return Object.fromEntries(fresh.slice(0, MEMO_MAX));
 }
 
-/** Every slug and alias a subject has. A retired subject keeps its slug on purpose, it is what stops a proposal coming back. */
+/**
+ * Every slug and alias a subject has, each with whether the subject is still in use (not retired). A retired subject keeps its slug
+ * on purpose, it is what stops the same proposal coming back, but it blocks only that exact name (see isTaken).
+ */
 function takenNames(results) {
-  const taken = new Set();
+  const taken = new Map();
   for (const r of results) {
-    taken.add(r.slug);
+    const live = r.status !== "retired";
+    const add = (name) => taken.set(name, taken.get(name) || live);
+    add(r.slug);
     let aliases = [];
     try {
       aliases = JSON.parse(r.aliases);
@@ -152,9 +150,9 @@ function takenNames(results) {
       // an unreadable list holds no alias we can honour
     }
     for (const a of Array.isArray(aliases) ? aliases : []) {
-      taken.add(String(a).toLowerCase());
+      add(String(a).toLowerCase());
       const slug = slugOf(a);
-      if (slug) taken.add(slug);
+      if (slug) add(slug);
     }
   }
   return taken;
@@ -164,31 +162,16 @@ function takenNames(results) {
  * True when a subject already carries the group's name, whole or as a whole dash separated word of its slug (toyota-corolla holds
  * corolla), or the other way round (the project folder app-android-fieldnotes holds the subject fieldnotes). The reverse only
  * counts for a taken name of 4 characters or more, so a two letter slug cannot block every group that happens to hold it.
+ * A retired subject only blocks its exact name, so a dismissed proposal for "push" never blocks push-notifications.
  */
 function isTaken(taken, slug) {
   if (taken.has(slug)) return true;
   const wrapped = `-${slug}-`;
-  for (const t of taken) if (`-${t}-`.includes(wrapped) || (t.length >= 4 && wrapped.includes(`-${t}-`))) return true;
+  for (const [t, live] of taken) if (live && (`-${t}-`.includes(wrapped) || (t.length >= 4 && wrapped.includes(`-${t}-`)))) return true;
   return false;
 }
 
-/**
- * A group built from a leading name word is named by two words when 4 in 5 of its memories share the second word as well
- * (paper-past-publish-slot and paper-past-captions give paper-past, not paper). Otherwise it keeps the one word.
- */
-function twoWordName(g) {
-  if (g.source !== "token") return g;
-  const second = new Map();
-  for (const m of g.members) {
-    const rest = (m.name ?? "").toLowerCase().startsWith(`${g.slug}-`) ? (m.name ?? "").toLowerCase().slice(g.slug.length + 1).split(/[^\p{L}\p{N}]+/u)[0] : "";
-    if (rest && rest.length >= MIN_TOKEN && TOKEN.test(rest) && !STOP.has(rest)) second.set(rest, (second.get(rest) ?? 0) + 1);
-  }
-  const [word, n] = [...second.entries()].sort((a, b) => b[1] - a[1])[0] ?? [];
-  const slug = word && n / g.members.length >= 0.8 ? slugOf(`${g.slug}-${word}`) : null;
-  return slug ? { ...g, slug, name: slug } : g;
-}
-
-/** Groups of memories by shared project, plain tag and leading name word. A group with one slug can have several signals. */
+/** Groups of memories by shared project and plain tag. A group with one slug can have both signals. */
 function groupUp({ memories, tags }) {
   const byId = new Map(memories.map((m) => [m.id, m]));
   const groups = new Map();
@@ -203,8 +186,6 @@ function groupUp({ memories, tags }) {
       const slug = slugOf(m.project);
       if (slug) add(slug, "project", m.id);
     }
-    const token = leadToken(m.name);
-    if (token) add(token, "token", m.id);
   }
   for (const { id, tag } of tags) {
     if (byId.has(id) && !AUTO_TAG.test(tag) && TAG.test(tag) && slugOf(tag) === tag) add(tag, "tag", id);
@@ -215,11 +196,10 @@ function groupUp({ memories, tags }) {
       slug: g.slug,
       name: g.slug,
       kind: g.sources.has("project") ? "project" : "topic",
-      source: ["project", "tag", "token"].find((s) => g.sources.has(s)),
+      source: g.sources.has("project") ? "project" : "tag",
       // newest first, which is also the order the cohesion sample is taken in
       members: [...g.ids].map((id) => byId.get(id)).sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : -1)),
     }))
-    .map(twoWordName)
     .sort((a, b) => b.members.length - a.members.length || (a.slug < b.slug ? -1 : 1));
 }
 
@@ -269,8 +249,11 @@ export async function planClusters(env, { now, budget, apply, propose }) {
 
   for (const g of groups) {
     const limit = Math.min(MAX_PROPOSALS, room);
-    if (STOP.has(g.slug)) drop(g, "generic");
-    else if (isTaken(taken, g.slug)) drop(g, "exists");
+    // The slug the proposer will save (the-corolla is saved as corolla), checked as well as the group's own, and a candidate reports it.
+    const canon = proposedSlug(g.slug) ?? g.slug;
+    if ([g.slug, canon].some((x) => STOP.has(x) || isGeneric(x.replace(/-/g, " ")))) drop(g, "generic");
+    else if (!plainName(g.name)) drop(g, "bad_name");
+    else if (isTaken(taken, g.slug) || isTaken(taken, canon)) drop(g, "exists");
     else if (today - (memo[g.slug]?.d ?? -Infinity) < DROP_DAYS) drop(g, "recently_dropped");
     else if (out.candidates.length >= limit) drop(g, limit < MAX_PROPOSALS ? "waiting_full" : "over_cap");
     else if (out.checked >= MAX_CHECKS) drop(g, "check_limit");
@@ -298,7 +281,9 @@ export async function planClusters(env, { now, budget, apply, propose }) {
         if (apply) note(g.slug, { d: today });
         continue;
       }
-      const candidate = { name: g.name, slug: g.slug, kind: g.kind, source: g.source, size: g.members.length, cohesion: mean, evidence: evidence.map((m) => ({ id: m.id, name: m.name })) };
+      // The slug is spoken for from here, the same as a waiting proposal: a later group with that slug, or a variant of it, is dropped as exists.
+      taken.set(canon, true);
+      const candidate = { name: g.name, slug: canon, kind: g.kind, source: g.source, size: g.members.length, cohesion: mean, evidence: evidence.map((m) => ({ id: m.id, name: m.name })) };
       if (!apply) {
         out.candidates.push(candidate);
         continue;
@@ -312,8 +297,8 @@ export async function planClusters(env, { now, budget, apply, propose }) {
           if (made?.reason === "too_many") room = 0;
           continue;
         }
-        out.candidates.push({ ...candidate, slug: made.slug ?? g.slug, id: made.id });
-        out.proposed.push(made.slug ?? g.slug);
+        out.candidates.push({ ...candidate, slug: made.slug ?? canon, id: made.id });
+        out.proposed.push(made.slug ?? canon);
         // a proposed group exists now, the exists rule covers it, no need to remember it
         delete memoNext[g.slug];
         memoChanged = true;

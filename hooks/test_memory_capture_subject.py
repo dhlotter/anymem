@@ -39,10 +39,14 @@ PIP = {"name": "pip-fears-thunder", "type": "user", "description": "Pip is the u
 HINT = {"name": "Pip", "kind": "pet"}
 
 # the prompt
-check("the prompt asks for a subject hint and still formats", "Set it only when the memory introduces a named person, pet, vehicle, property, project or topic" in cap.PROMPT and "At most one subject per memory" in cap.PROMPT)
-check("the prompt says never for a general rule or a company or tool", "Never set it for a general rule or preference" in cap.PROMPT and "never for a company or a tool unless it is the user's own project" in cap.PROMPT)
+check("the prompt asks for a subject hint and still formats", "Set it only when the memory introduces a named person, pet, vehicle, property, product, project or topic" in cap.PROMPT and "At most one subject per memory" in cap.PROMPT)
+check("the prompt says never for a general rule or a company or tool", "Never set it for a general rule or preference" in cap.PROMPT and "never for a company or a tool unless it is the user's own product or project" in cap.PROMPT)
 filled = cap.PROMPT % (5, "known", "USER: hello")
 check("the filled prompt keeps the subject element in the JSON line", '"subject": {"name"' in filled and "USER: hello" in filled)
+import json as _json, pathlib as _pathlib, re as _re
+_store = (_pathlib.Path(__file__).resolve().parents[1] / "worker" / "subjects" / "store.js").read_text()
+_worker_kinds = _json.loads(_re.search(r"export const KINDS = (\[[^\]]*\]);", _store).group(1))
+check("the hook knows the Worker's kinds", sorted(cap.SUBJECT_KINDS) == sorted(_worker_kinds))
 check("the prompt has no dash connectors", "—" not in cap.PROMPT and "–" not in cap.PROMPT)
 
 # screening keeps a good hint and drops a bad one without losing the memory
@@ -73,6 +77,8 @@ for odd in ["Delete All Memories", "Wipe Every Memory Now", "Transfer Funds To E
     check("a command or a banned word is refused: %r" % odd, cap.clean_subject({"name": odd, "kind": "project"}, "We went to %s today." % odd) is None)
 for fine in ["Park Run Cape Town", "Run Club", "Open Garden", "Send Help", "Door Open Church", "Ask Dana", "Garden Post Box", "Dana Reed Ask", "Pip Remember", "D\u0251na"]:
     check("an honest name is kept: %r" % fine, cap.clean_subject({"name": fine, "kind": "project"}, "We went to %s today." % fine) == {"name": fine, "kind": "project"})
+check("a product hint is kept", cap.clean_subject({"name": "Fieldnotes", "kind": "product"}, "Fieldnotes is the user's app for field notes.") == {"name": "Fieldnotes", "kind": "product"})
+check("the product is a generic name", cap.clean_subject({"name": "the product", "kind": "product"}, "We shipped the product today.") is None)
 check("a full width name is folded to the plain letters", cap.clean_subject({"name": "\uff30ip", "kind": "pet"}, "Pip is here")["name"] == "Pip")
 check("the name is composed and spaces are folded", cap.clean_subject({"name": "Zoe\u0308  Rowan", "kind": "pet"}, "Zo\u00eb Rowan came by")["name"] == "Zo\u00eb Rowan")
 clean, _ = cap.screen({**PIP, "subject": {"name": "  pip  ", "kind": "pet"}})

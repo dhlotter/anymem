@@ -151,10 +151,12 @@ check("the fetch only uses GET paths", all(c in ("/export", "/trash", "/entry", 
 
 # the loader against a fake v2 Worker
 class Fake:
-    def __init__(self):
-        self.pages, self.reindex = [], 0
+    def __init__(self, schema=8):
+        self.pages, self.reindex, self.schema = [], 0, schema
 
     def call(self, method, path, body=None, tries=4):
+        if path == "/health":
+            return {"ok": True, "schema_version": self.schema}
         if path == "/import":
             self.pages.append(body)
             return {"ok": True, "imported": len(body["entries"]), "skipped": 0, "versions": len(body["versions"]), "questions": len(body["questions"]), "links": len(body["links"]), "devices": 0, "errors": []}
@@ -171,7 +173,22 @@ with contextlib.redirect_stdout(io.StringIO()):
 check("120 entries go in 3 pages", [len(p["entries"]) for p in fake.pages] == [50, 50, 20])
 check("links travel only with the last page", [len(p["links"]) for p in fake.pages] == [0, 0, 1])
 check("each page is sent as format 2", all(p["format"] == 2 for p in fake.pages))
+check("a backup without subjects sends empty lists and no schema", all(p["subjects"] == [] and p["link_rejections"] == [] and "schema_version" not in p for p in fake.pages))
+fake = Fake()
+with contextlib.redirect_stdout(io.StringIO()):
+    m.load_document(fake, dict(many, schema_version=8, subjects=[{"id": "i0", "slug": "pip"}], link_rejections=[{"source_id": "i1", "target_id": "i0"}]), page=50)
+check("subjects and link rejections travel only with the last page", [len(p["subjects"]) for p in fake.pages] == [0, 0, 1] and [len(p["link_rejections"]) for p in fake.pages] == [0, 0, 1])
+check("the schema version goes on every page", all(p["schema_version"] == 8 for p in fake.pages))
 check("reindex runs until nothing remains", fake.reindex == 3 and res["reindex_rounds"] == 3)
+for old in (7, None):
+    fake = Fake(schema=old)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            m.load_document(fake, dict(many, schema_version=8), page=50)
+        refused = False
+    except RuntimeError as e:
+        refused = "schema 8" in str(e)
+    check("a Worker at schema %s refuses the load before any page is sent" % old, refused and fake.pages == [])
 check("the result carries timings and counts", res["imported"] == 120 and "import_seconds" in res)
 
 # a v2 export carries search questions, and the loader must send them with the page that holds their memory

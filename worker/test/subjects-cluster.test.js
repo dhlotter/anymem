@@ -62,16 +62,6 @@ test("tags the system writes by itself never group, however many memories share 
   assert.equal((await rows(app, "SELECT COUNT(*) AS n FROM subjects"))[0].n, 0);
 });
 
-test("a group named by a leading word takes two words when 4 in 5 of its memories share the second one", async () => {
-  const app = await clusterApp();
-  await group(app, { n: 5, topic: "paperpast", lead: "paper-past" });
-  await group(app, { n: 5, topic: "corolla", lead: "corolla" }); // the second word is a number, so the name stays one word
-  await indexAll(app);
-  const propose = stubPropose();
-  await runStep(app, clusterStep, { propose });
-  assert.deepEqual(names(propose.calls), ["corolla", "paper-past"]);
-});
-
 test("a shared project makes a project proposal", async () => {
   const app = await clusterApp();
   await group(app, { n: 5, topic: "garden", project: "garden-app" });
@@ -81,19 +71,18 @@ test("a shared project makes a project proposal", async () => {
   assert.deepEqual(propose.calls.map((c) => [c.name, c.kind]), [["garden-app", "project"]]);
 });
 
-test("a shared leading word of the memory name groups, a stop word and a short word do not", async () => {
+test("a shared leading word of the memory name no longer groups, it named words such as answer and read", async () => {
   const app = await clusterApp();
   await group(app, { n: 5, topic: "corolla", lead: "corolla" });
-  await group(app, { n: 5, topic: "update", lead: "update" }); // a common word
-  await group(app, { n: 5, topic: "van", lead: "van" }); // three letters
+  await group(app, { n: 5, topic: "answer", lead: "answer" });
   await indexAll(app);
   const propose = stubPropose();
   const { summary } = await runStep(app, clusterStep, { propose });
-  assert.deepEqual(names(propose.calls), ["corolla"]);
-  assert.equal(summary.groups, 1);
+  assert.deepEqual(propose.calls, []);
+  assert.equal(summary.groups, 0);
 });
 
-test("a tag and a leading word with the same text are one group, and a project wins the kind", async () => {
+test("a tag and a project with the same text are one group, and a project wins the kind", async () => {
   const app = await clusterApp();
   const ids = await group(app, { n: 3, topic: "pipeline", lead: "pipeline", tag: "pipeline" });
   const more = await group(app, { n: 3, topic: "pipeline", tag: "pipeline", project: "pipeline" });
@@ -140,6 +129,27 @@ test("members already linked to a subject, a private one included, are never pul
   const evidence = again.calls[0].evidence.map((e) => e.id);
   assert.ok(evidence.includes(extra));
   for (const id of ids.slice(0, 4)) assert.ok(!evidence.includes(id));
+});
+
+test("a dismissed proposal blocks only its own name, and its evidence can be grouped again", async () => {
+  const app = await clusterApp();
+  const ids = await group(app, { n: 5, topic: "push", tag: "push-notifications" });
+  await indexAll(app);
+  // an old first word proposal that the person dismissed, holding the same memories as evidence
+  const push = await addSubject(app, { slug: "push", kind: "topic", status: "retired" });
+  for (const id of ids) await about(app, id, push);
+  const propose = stubPropose();
+  const { summary } = await runStep(app, clusterStep, { propose });
+  assert.deepEqual(names(propose.calls), ["push-notifications"]);
+  assert.equal(summary.memories, 5, "links to a retired subject hold no memory back");
+  // a subject in use still blocks a group that holds its name as a word
+  const app2 = await clusterApp();
+  await group(app2, { n: 5, topic: "push", tag: "push-notifications" });
+  await indexAll(app2);
+  await addSubject(app2, { slug: "push", kind: "topic" });
+  const again = stubPropose();
+  await runStep(app2, clusterStep, { propose: again });
+  assert.equal(again.calls.length, 0);
 });
 
 // ------------------------------------------------------------------ the limits
@@ -628,4 +638,73 @@ test("a longer group name that holds an existing subject as a whole word is not 
   const { summary } = await runStep(app, clusterStep, { propose });
   assert.deepEqual(names(propose.calls), ["estate"], "a short slug that is no word of the name blocks nothing");
   assert.equal(summary.dropped.exists, 1);
+});
+
+test("members of a private subject that was retired still hold back, so its four and one new memory make no group", async () => {
+  const app = await clusterApp();
+  const ids = await group(app, { n: 4, topic: "kennel", tag: "kennel" });
+  await indexAll(app);
+  const pip = await addSubject(app, { slug: "pip", kind: "pet", name: "Pip", scope: "private", status: "retired" });
+  for (const id of ids) await about(app, id, pip);
+  await group(app, { n: 1, topic: "kennel", tag: "kennel" });
+  await indexAll(app);
+  const propose = stubPropose();
+  const { summary } = await runStep(app, clusterStep, { propose });
+  assert.equal(propose.calls.length, 0, "the four retired private members are not free");
+  assert.equal(summary.memories, 1);
+});
+
+test("a group whose name becomes a retired subject's slug once the leading the is dropped is dropped as exists, unchecked", async () => {
+  const app = await clusterApp();
+  await group(app, { n: 5, topic: "push", tag: "the-push" });
+  await indexAll(app);
+  await addSubject(app, { slug: "push", kind: "topic", status: "retired" });
+  const propose = stubPropose();
+  const { summary } = await runStep(app, clusterStep, { propose });
+  assert.equal(propose.calls.length, 0);
+  assert.equal(summary.dropped.exists, 1);
+  assert.equal(summary.checked, 0);
+});
+
+test("a group whose name holds a word no subject may carry is dropped as bad_name, unchecked", async () => {
+  const app = await clusterApp();
+  await group(app, { n: 5, topic: "prompt engineering", tag: "prompt-engineering" });
+  await indexAll(app);
+  const propose = stubPropose();
+  const { summary } = await runStep(app, clusterStep, { propose });
+  assert.equal(propose.calls.length, 0);
+  assert.equal(summary.dropped.bad_name, 1);
+  assert.equal(summary.checked, 0);
+});
+
+test("a group named by a generic word the hint rule knows is dropped as generic, unchecked", async () => {
+  const app = await clusterApp();
+  await group(app, { n: 5, topic: "product", tag: "product" });
+  await indexAll(app);
+  const propose = stubPropose();
+  const { summary } = await runStep(app, clusterStep, { propose });
+  assert.equal(propose.calls.length, 0);
+  assert.equal(summary.dropped.generic, 1);
+  assert.equal(summary.checked, 0);
+});
+
+test("two groups the proposer would save under one slug give one proposal, and the other is dropped as exists", async () => {
+  const app = await clusterApp();
+  await group(app, { n: 6, topic: "corolla", tag: "corolla", lead: "one" });
+  await group(app, { n: 5, topic: "corolla", tag: "the-corolla", lead: "two" });
+  await indexAll(app);
+  const propose = stubPropose();
+  const { summary } = await runStep(app, clusterStep, { propose });
+  assert.equal(propose.calls.length, 1);
+  assert.equal(summary.dropped.exists, 1);
+});
+
+test("a group whose name becomes a stop word once the leading the is dropped is dropped as generic", async () => {
+  const app = await clusterApp();
+  await group(app, { n: 5, topic: "feedback", tag: "the-feedback" });
+  await indexAll(app);
+  const propose = stubPropose();
+  const { summary } = await runStep(app, clusterStep, { propose });
+  assert.equal(propose.calls.length, 0);
+  assert.equal(summary.dropped.generic, 1);
 });

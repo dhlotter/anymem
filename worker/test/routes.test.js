@@ -56,7 +56,15 @@ test("GET /count counts live memories only", async () => {
 test("GET /stats on an empty store", async () => {
   const app = await createApp();
   const res = await app.call("/stats");
-  assert.deepEqual(res.json, { count: 0, by_status: {}, by_origin: {}, unvectorized: 0, unclassified: 0, subjects_on: false, subjects_auto: false, subjects_briefs: false, last_run: null, ...EMPTY_COUNTERS });
+  assert.deepEqual(res.json, { count: 0, by_status: {}, by_origin: {}, unvectorized: 0, unclassified: 0, subjects_on: false, subjects_auto: false, subjects_briefs: false,
+    brief_model: null, subjects_auto_accept: false, last_run: null, ...EMPTY_COUNTERS });
+});
+
+test("GET /stats reports the auto accept switch and a trimmed brief model when they are set", async () => {
+  const app = await createApp({ env: { SUBJECTS: "on", SUBJECTS_AUTO: "on", SUBJECTS_AUTO_ACCEPT: "on", BRIEF_MODEL: " @cf/some/model " } });
+  const { json } = await app.call("/stats");
+  assert.equal(json.subjects_auto_accept, true);
+  assert.equal(json.brief_model, "@cf/some/model");
 });
 
 test("GET /stats counts by status and origin, unvectorized and unclassified", async () => {
@@ -206,9 +214,13 @@ test("routes need auth", async () => {
   }
 });
 
-test("the Worker version is 2.3.1 and matches package.json and the plugin manifest", () => {
+test("the Worker version is 2.4.0 and matches package.json and the plugin manifest", () => {
   const read = (rel) => JSON.parse(readFileSync(new URL(rel, import.meta.url), "utf8"));
-  assert.equal(VERSION, "2.3.1");
+  assert.equal(VERSION, "2.4.0");
   assert.equal(read("../package.json").version, VERSION);
   assert.equal(read("../../.claude-plugin/plugin.json").version, VERSION);
+  assert.equal(read("../../.codex-plugin/plugin.json").version, VERSION);
+  for (const doc of ["../README.md", "../ARCHITECTURE.md"]) {
+    assert.match(readFileSync(new URL(doc, import.meta.url), "utf8"), new RegExp(`^Version ${VERSION.replaceAll(".", "\\.")}[ .]`, "m"), doc);
+  }
 });

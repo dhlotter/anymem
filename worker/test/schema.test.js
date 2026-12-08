@@ -55,6 +55,21 @@ test("migration 0006 lets the devices that already exist see private subjects, a
   assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM subjects").first()).n, 0, "deleting the card deletes the subject");
 });
 
+test("migration 0008 keeps every subject row and lets a subject be a product", async () => {
+  const db = new FakeD1();
+  const upto = (n) => listMigrations().filter((m) => m.version <= n).map((m) => m.sql).join("\n");
+  await db.exec(upto(7));
+  await db.exec("INSERT INTO memories (id, content, content_hash, origin, valid_from, created_at, updated_at) VALUES ('c', 'c', 'h', 'system', 1, 1, 1), ('d', 'd', 'h2', 'system', 1, 1, 1)");
+  await db.exec("INSERT INTO subjects (id, slug, kind, status, scope, fields, aliases, created_at, updated_at, member_hash, built_at, stale_reason) VALUES ('c', 'pip', 'pet', 'active', 'private', '{\"vet\":1}', '[\"pippin\"]', 2, 3, 'abc', 4, 'model.fail.1')");
+  const before = { ...(await db.prepare("SELECT * FROM subjects").first()) };
+  await db.exec(listMigrations().find((m) => m.version === 8).sql);
+  assert.deepEqual({ ...(await db.prepare("SELECT * FROM subjects").first()) }, before);
+  await db.prepare("INSERT INTO subjects (id, slug, kind, status, created_at, updated_at) VALUES ('d', 'app', 'product', 'active', 1, 1)").run();
+  await assert.rejects(db.prepare("UPDATE subjects SET kind = 'gadget' WHERE id = 'd'").run(), /CHECK/);
+  await db.exec("DELETE FROM memories WHERE id = 'c'");
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM subjects").first()).n, 1, "the card still owns its row");
+});
+
 test("migrate records the version and a second run does nothing", async () => {
   const db = new FakeD1();
   const execute = async (sql) => {

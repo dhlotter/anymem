@@ -55,10 +55,13 @@ class FakeWorker:
             self._server.server_close()
 
 
-KINDS = ("person", "pet", "asset", "project", "area", "topic")
-FIELD_KEYS = {"person": ("relationship", "known_as", "work", "contact", "birthday"), "pet": ("name", "species", "breed", "born", "vet", "status", "health_note"),
-              "asset": ("type", "name", "identifier", "acquired", "status", "value_note"), "project": ("what", "status", "owner", "repo"),
-              "area": ("what", "status"), "topic": ("what",)}
+KINDS = ("person", "pet", "asset", "product", "project", "area", "topic")
+# Every kind may hold brief_pinned, as in the real Worker's FIELD_KEYS (worker/subjects/store.js).
+FIELD_KEYS = {"person": ("relationship", "known_as", "work", "contact", "birthday", "notes_at", "brief_pinned"),
+              "pet": ("name", "species", "breed", "born", "vet", "status", "health_note", "notes_at", "brief_pinned"),
+              "asset": ("type", "name", "identifier", "acquired", "status", "value_note", "notes_at", "brief_pinned"),
+              "product": ("what", "status", "repo", "url", "notes_at", "brief_pinned"), "project": ("what", "status", "owner", "repo", "notes_at", "brief_pinned"),
+              "area": ("what", "status", "notes_at", "brief_pinned"), "topic": ("what", "notes_at", "brief_pinned")}
 USER_TYPES = ("about", "part_of", "owns", "affects", "decided", "contradicts", "about_person", "related")
 
 
@@ -78,12 +81,14 @@ def _merged_fields(kind: str, current: dict, given, at: int):
     """The fields after a change (a null removes a key), or a refusal when a key is not one of the kind's."""
     fields = dict(current)
     for key, value in (given or {}).items():
+        if value is None:  # removing works for a key the subject holds or one its kind knows, like the real Worker; any other is a typo
+            if key not in current and key not in FIELD_KEYS[kind]:
+                return _refusal("bad_field", f"{key} is not a field of this {kind}.")
+            fields.pop(key, None)
+            continue
         if key not in FIELD_KEYS[kind]:
             return _refusal("bad_field", f"{key} is not a field of a {kind}. Use {', '.join(FIELD_KEYS[kind])}.")
-        if value is None:
-            fields.pop(key, None)
-        else:
-            fields[key] = {"value": str(value), "confirmed_at": at, "source": "user"}
+        fields[key] = {"value": str(value), "confirmed_at": at, "source": "user"}
     return fields
 
 
@@ -113,16 +118,22 @@ def _subjects_route(state: FakeWorker, method: str, path: str, query: dict, b: d
         row = found()
         if not row:
             return _refusal("not_found", "No subject with that id or slug.", 404)
-        if not any(k in b for k in ("name", "brief", "fields", "aliases", "scope", "status")):
-            return _refusal("bad_request", "Send at least one of name, brief, fields, aliases, scope, status.")
+        if not any(k in b for k in ("name", "kind", "brief", "fields", "aliases", "scope", "status")):
+            return _refusal("bad_request", "Send at least one of name, kind, brief, fields, aliases, scope, status.")
+        if b.get("kind", row["kind"]) not in KINDS:
+            return _refusal("bad_kind", f"kind must be one of {', '.join(KINDS)}.")
         if b.get("status", "active") not in ("active", "retired"):
             return _refusal("bad_status", "status must be active or retired.")
         if b.get("scope", "shared") not in ("shared", "private"):
             return _refusal("bad_scope", "scope must be shared or private.")
-        fields = _merged_fields(row["kind"], row["fields"], b.get("fields"), at)
+        kind = b.get("kind", row["kind"])
+        fields = _merged_fields(kind, row["fields"], b.get("fields"), at)
         if isinstance(fields, tuple):
             return fields
-        row.update(fields=fields, updated_at=at, **{k: b[k] for k in ("name", "brief", "scope", "status") if k in b})
+        kept = [k for k in fields if k not in FIELD_KEYS[kind]]
+        if kind != row["kind"] and kept:  # like the real Worker, a new kind never silently drops a field
+            return _refusal("bad_field", f"A {kind} has no field {', '.join(kept)}. Send it as null to remove it.")
+        row.update(fields=fields, updated_at=at, **{k: b[k] for k in ("name", "kind", "brief", "scope", "status") if k in b})
         if "aliases" in b:
             row["aliases"] = [str(a).lower() for a in b["aliases"]]  # replaces the list, like the real Worker
         return 200, {"ok": True, "subject": _subject_shape(state, row, True)}

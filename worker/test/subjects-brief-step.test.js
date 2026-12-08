@@ -12,7 +12,7 @@ import { note } from "./helpers/search.js";
 import { about, addSubject, device } from "./helpers/subjects.js";
 import { createProposed } from "../subjects/propose.js";
 import { KINDS } from "../subjects/store.js";
-import { memberHash } from "../subjects/brief.js";
+import { BRIEF_FORMAT, memberHash } from "../subjects/brief.js";
 
 const ON = { SUBJECTS: "on", SUBJECTS_AUTO: "on", SUBJECTS_HINT_MENTIONS: "1", SUBJECTS_BRIEFS: "on" };
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
@@ -101,7 +101,7 @@ test("a good brief is saved as a new version of the card, with derived_from link
   assert.equal(s.stale_reason, "");
   assert.equal(s.built_at, app.clock.t);
   const members = await rows(app, "SELECT id, updated_at FROM memories WHERE id IN (?, ?)", ...ids);
-  assert.equal(s.member_hash, await memberHash(members));
+  assert.equal(s.member_hash, await memberHash(members, `${BRIEF_FORMAT}|${s.kind}`));
   const audit = await auditRows(app);
   assert.equal(audit.length, 1);
   assert.deepEqual({ kind: audit[0].actor_kind, id: audit[0].actor_id, method: audit[0].method, route: audit[0].route, status: audit[0].status, script: audit[0].script }, { kind: "system", id: "brief", method: "SYSTEM", route: "brief.build", status: 200, script: "how:model.lines:2" });
@@ -175,15 +175,66 @@ test("a subject with no live member, a trashed member or a closed member has not
   assert.equal(empty.ids.length, 0);
 });
 
-test("the prompt holds the newest 20 members, each with its id and date", async () => {
+test("the prompt holds the newest 24 members and the first 6, newest first, each with its id and date", async () => {
   const app = await world();
-  const { ids } = await subject(app, "pip", Array.from({ length: 25 }, (_, i) => `Pip fact number ${i}.`));
+  const { ids } = await subject(app, "pip", Array.from({ length: 40 }, (_, i) => `Pip fact number ${i}.`));
   model(app, async () => [{ section: "now", text: "Pip has facts.", ids: [ids.at(-1)] }]);
   await run(app);
   const shown = blocks(app.prompts[0]);
-  assert.equal(shown.length, 20);
-  assert.deepEqual(shown.map((b) => b.id), ids.slice(5).reverse(), "newest first");
+  assert.equal(shown.length, 30);
+  assert.deepEqual(shown.map((b) => b.id), [...ids.slice(16).reverse(), ...ids.slice(0, 6).reverse()], "newest first, the first ones last");
   assert.match(shown[0].date, /^2026-/);
+  // the hash reads the same 30 members as the prompt, so a night with no change builds nothing
+  app.clock.t += DAY;
+  assert.equal((await run(app)).out.candidates, 0);
+  // a newer member moves the window, and the next night builds again
+  await about(app, await seed(app, { name: "pip-note-new", text: "Pip fact number 40.", origin: "capture" }), (await rows(app, "SELECT id FROM subjects WHERE slug = 'pip'"))[0].id);
+  assert.equal((await run(app)).out.candidates, 1);
+});
+
+test("a brief that cites more than 20 memories links every one of them, so forgetting any blanks it", async () => {
+  const app = await world();
+  const { card, ids } = await subject(app, "pip", Array.from({ length: 24 }, (_, i) => `Pip fact number ${i}.`));
+  // Eight lines that cite three memories each: 24 cited ids, past the old cut of 20.
+  model(app, async (lines) => Array.from({ length: 8 }, (_, i) => ({ ...lines[i * 3], ids: lines.slice(i * 3, i * 3 + 3).flatMap((l) => l.ids) })));
+  const { out } = await run(app);
+  assert.equal(out.built, 1, JSON.stringify(out));
+  const linked = (await rows(app, "SELECT target_id FROM links WHERE source_id = ? AND link_type = 'derived_from'", card)).map((r) => r.target_id).sort();
+  assert.deepEqual(linked, [...ids].sort());
+});
+
+test("notes_at shows as a Notes line on top of the card in recall, not in the built brief, and BRIEF_MODEL picks the model", async () => {
+  const app = await world({ ...ON, BRIEF_MODEL: "@cf/test/brief-model" });
+  const { card } = await subject(app, "fieldnotes", ["Fieldnotes went live on 1 March 2026."], { kind: "product", name: "Fieldnotes", fields: { notes_at: { value: "/notes/Fieldnotes.md" } } });
+  app.prompts = [];
+  app.env.AI.reply("@cf/test/brief-model", async (input) => {
+    const prompt = input.messages[1].content;
+    app.prompts.push(prompt);
+    return { response: { lines: blocks(prompt).map((b) => ({ section: "what", text: b.text.split("\n").at(-1), ids: [b.id] })) } };
+  });
+  const { out } = await run(app);
+  assert.equal(out.built, 1, JSON.stringify(out));
+  const body = (await row(app, card)).body;
+  assert.equal(body, "What it is\n- Fieldnotes went live on 1 March 2026.");
+  const served = (await app.call("/recall?subject=fieldnotes")).json.subject;
+  assert.equal(served.brief, "Notes: /notes/Fieldnotes.md\n\nWhat it is\n- Fieldnotes went live on 1 March 2026.");
+  // a change to notes_at shows at once, with no rebuild
+  await app.call("/subject/update", { method: "POST", body: { slug: "fieldnotes", fields: { notes_at: "/notes/fieldnotes-v2.md" } } });
+  assert.match((await app.call("/recall?subject=fieldnotes")).json.subject.brief, /^Notes: \/notes\/fieldnotes-v2\.md/);
+});
+
+test("a kind change or a new brief format makes a rebuild, though no member changed", async () => {
+  const app = await world();
+  const { card } = await subject(app, "pip", ["Pip weighs 12 kilos."]);
+  model(app);
+  assert.equal((await run(app)).out.built, 1);
+  app.clock.t += DAY;
+  assert.equal((await run(app)).out.candidates, 0, "nothing changed, nothing to build");
+  await app.env.DB.prepare("UPDATE subjects SET kind = 'asset' WHERE id = ?").bind(card).run();
+  assert.equal((await run(app)).out.candidates, 1, "the kind is in the hash");
+  await app.env.DB.prepare("UPDATE subjects SET member_hash = 'from-format-1' WHERE id = ?").bind(card).run();
+  app.clock.t += DAY;
+  assert.equal((await run(app)).out.candidates, 1, "a hash from an older format is rebuilt");
 });
 
 // ------------------------------------------------------------------ a brief that fails a check

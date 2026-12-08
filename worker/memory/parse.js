@@ -9,7 +9,7 @@ export const TYPES = ["user", "feedback", "project", "reference"];
 export const LINK_TYPES = ["about", "part_of", "owns", "affects", "decided", "supersedes", "contradicts", "derived_from", "about_person", "related"];
 export const RESERVED_LINK_TYPES = ["supersedes", "derived_from"];
 
-const MAX_TAGS = 50;
+export const MAX_TAGS = 50;
 const MAX_TAG_CHARS = 64;
 const PROJECT_SLUG = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const FRONTMATTER = /^---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/;

@@ -46,7 +46,7 @@ async function hideMembers({ env, ctx, now }, id) {
   await clearCiting(env, { ids: results.map((r) => r.source_id), now, ctx, sharedOnly: true, why: "member.private", strict: true });
 }
 
-/** POST /subject/update {id | slug, name?, brief?, fields?, aliases?, scope?, status?} */
+/** POST /subject/update {id | slug, name?, kind?, brief?, fields?, aliases?, scope?, status?} */
 export async function updateSubject(c) {
   const { request, env, now, maxBody, memoryIds } = c;
   const body = await readJson(request, maxBody);
@@ -54,7 +54,7 @@ export async function updateSubject(c) {
   const id = await store.idOf(body);
   if (!id) throw notFound("No subject with that id or slug.");
   memoryIds.push(id);
-  const changes = ["name", "brief", "fields", "aliases", "scope", "status"];
+  const changes = ["name", "kind", "brief", "fields", "aliases", "scope", "status"];
   if (!changes.some((k) => body[k] !== undefined)) throw badRequest(`Send at least one of ${changes.join(", ")}.`);
   refuseSecret(body);
   const was = body.scope === undefined ? null : (await env.DB.prepare("SELECT scope FROM subjects WHERE id = ?").bind(id).first())?.scope;
@@ -63,7 +63,7 @@ export async function updateSubject(c) {
   if (body.scope === "private" && was !== "private") await hideMembers(c, id);
   // A private subject that turns shared may hold text of members that belong to another private subject, which a shared card must not.
   if (body.scope === "shared" && was === "private") await clearIneligible(env, { now, ctx: c.ctx, only: id, strict: true });
-  if (body.name !== undefined || body.brief !== undefined || body.status === "active") indexLater(c, id);
+  if (body.name !== undefined || body.kind !== undefined || body.brief !== undefined || body.status === "active") indexLater(c, id);
   return json({ ok: true, subject });
 }
 

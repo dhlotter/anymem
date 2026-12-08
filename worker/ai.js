@@ -24,13 +24,13 @@ function parseObject(raw) {
  * Ask the small model for one JSON object that fits a schema.
  * The first line of the prompt names the task (TASK: name), which is also how tests script the model.
  * @param {{AI: any, SMALL_MODEL?: string}} env
- * @param {{task: string, system: string, prompt: string, schema: object, maxTokens?: number}} args
+ * @param {{task: string, system: string, prompt: string, schema: object, maxTokens?: number, model?: string}} args model replaces the small model for one task, such as BRIEF_MODEL for briefs
  * @returns {Promise<object | null>} the parsed object, or null when the call failed, timed out or did not parse
  */
-export async function askJson(env, { task, system, prompt, schema, maxTokens = MAX_TOKENS }) {
+export async function askJson(env, { task, system, prompt, schema, maxTokens = MAX_TOKENS, model }) {
   let timer;
   try {
-    const call = env.AI.run(env.SMALL_MODEL ?? SMALL_MODEL, {
+    const call = env.AI.run(model?.trim() || env.SMALL_MODEL || SMALL_MODEL, {
       messages: [
         { role: "system", content: system },
         { role: "user", content: `TASK: ${task}\n\n${prompt}` },
@@ -42,7 +42,9 @@ export async function askJson(env, { task, system, prompt, schema, maxTokens = M
     const timeout = new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("model timeout")), TIMEOUT_MS)));
     const res = await Promise.race([call, timeout]);
     return parseObject(res?.response ?? res?.choices?.[0]?.message?.content ?? null);
-  } catch {
+  } catch (err) {
+    // A model named by a variable is the likely cause of a failure that repeats, so the log says which one was asked.
+    console.error("model call failed", task, model?.trim() || env.SMALL_MODEL || SMALL_MODEL, err?.message ?? "");
     return null;
   } finally {
     clearTimeout(timer);

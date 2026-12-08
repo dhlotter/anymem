@@ -262,10 +262,23 @@ check("an empty value removes the field, sent as null", rc == 0 and last()[2] ==
 rc, out, err = run("subject", "set", "pip", "vet", "Dr Dana Hart")
 rc, out, err = run("subject", "set", "pip", "colour", "brown")
 check("a field the kind does not allow is the Worker's refusal, one plain line, exit 1", rc == 1 and "not a field of a pet" in err and "Traceback" not in err)
+rc, out, err = run("subject", "set", "pip", "speices", "")
+check("null for a key that is neither held nor a field of the kind is the Worker's bad_field, so a typo is not a silent removal",
+      rc == 1 and last()[2] == {"slug": "pip", "fields": {"speices": None}} and "speices is not a field of this pet" in err and "Traceback" not in err)
 rc, out, err = run("subject", "set", "nobody", "breed", "x")
 check("a slug with no subject is a plain error, exit 1", rc == 1 and "No subject" in err)
 rc, out, err = run("subject", "set", "pip", "vet", "the key is sk-" + "a1b2c3d4" * 4)
 check("a field value that holds a secret is refused before anything is sent", rc == 2 and srv.requests == [] and "secret" in err)
+
+rc, out, err = run("subject", "kind", "pip", "asset")
+check("a kind that lacks a field the subject holds is the Worker's refusal, exit 1", rc == 1 and "has no field vet" in err)
+run("subject", "set", "pip", "vet", "")
+rc, out, err = run("subject", "kind", "pip", "asset")
+check("subject kind sends the new kind to /subject/update by slug", rc == 0 and last()[1] == "/subject/update" and last()[2] == {"slug": "pip", "kind": "asset"} and out.strip() == "pip is now an asset")
+rc, out, err = run("subject", "kind", "pip", "gadget")
+check("a kind outside the list is refused before sending, exit 2", rc == 2 and srv.requests == [])
+run("subject", "kind", "pip", "pet")
+run("subject", "set", "pip", "vet", "Dr Dana Hart")
 
 rc, out, err = run("subject", "alias", "pip", "Pippin")
 check("subject alias reads the aliases, then sends the old ones and the new one, lowercase", rc == 0 and [r[1].split("?")[0] for r in srv.requests] == ["/subject", "/subject/update"]

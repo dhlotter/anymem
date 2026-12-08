@@ -24,9 +24,9 @@ test("the prompt asks for a subject hint, in plain words, and the schema allows 
   const { model } = await ask([]);
   const call = model.calls("extract")[0];
   assert.match(call.prompt, /"subject": \{"name"/);
-  assert.match(call.prompt, /named person, pet, vehicle, property, project or topic/);
+  assert.match(call.prompt, /named person, pet, vehicle, property, product, project or topic/);
   assert.match(call.prompt, /Never set it for a general rule or preference/);
-  assert.match(call.prompt, /never for a company or a tool unless it is the user's own project/);
+  assert.match(call.prompt, /never for a company or a tool unless it is the user's own product or project/);
   assert.match(call.prompt, /At most one subject per memory/);
   assert.ok(!/[–—]/.test(call.prompt));
   assert.deepEqual(Object.keys(call.input.response_format.json_schema.properties.items.items.properties.subject.properties), ["name", "kind"]);

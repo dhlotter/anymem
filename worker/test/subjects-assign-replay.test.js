@@ -28,7 +28,7 @@ function fakeWorker(page, { status = 200 } = {}) {
   const calls = [];
   const fetch = async (url, init = {}) => {
     const u = new URL(url);
-    calls.push({ path: u.pathname, days: u.searchParams.get("days"), cursor: u.searchParams.get("cursor"), headers: init.headers, redirect: init.redirect });
+    calls.push({ path: u.pathname, method: init.method, days: u.searchParams.get("days"), cursor: u.searchParams.get("cursor"), headers: init.headers, redirect: init.redirect });
     return Response.json(status === 200 ? page(Number(u.searchParams.get("cursor") ?? 0)) : { error: "no", code: "forbidden" }, { status });
   };
   return { fetch, calls };
@@ -42,6 +42,15 @@ test("it walks every page, counts what it saw, and never follows a redirect", as
   assert.deepEqual(w.calls.map((c) => c.cursor), [null, "3", "6", "9"]);
   assert.ok(w.calls.every((c) => c.path === "/admin/subjects/assign-preview" && c.days === "14" && c.redirect === "manual" && c.headers.authorization === "Bearer admin"));
   assert.deepEqual(lines, ["10 memories seen in the last 14 days", "4 would link, 4 links in all", "2 have an ambiguous name and would link to neither"]);
+});
+
+test("--apply walks the apply route with POST and says what it made", async () => {
+  const w = fakeWorker(pages(4));
+  const lines = [];
+  const r = await run({ url: "https://worker.test", headers: {}, days: 3650, apply: true, fetchFn: w.fetch, out: (l) => lines.push(l) });
+  assert.equal(r.links, 2);
+  assert.ok(w.calls.every((c) => c.path === "/admin/subjects/assign-apply" && c.method === "POST" && c.days === "3650"));
+  assert.equal(lines[1], "2 linked, 2 links made");
 });
 
 test("the sample is at most 40 would-be links, each once, one tab separated line each", async () => {
@@ -95,6 +104,10 @@ test("the command line reads the environment, writes the sample file, and refuse
     assert.ok(seen.length > 0 && seen.every((s) => s === "/admin/subjects/assign-preview Bearer admin cid"), seen.join("\n"));
     assert.match((await exec([])).stderr, /--sample FILE/);
     assert.match((await exec(["--sample", out, "--days", "0"])).stderr, /--days must be/);
+    assert.match((await exec(["--sample", out, "--days", "3651"])).stderr, /from 1 to 3650/);
+    const applied = await exec(["--days", "3650", "--apply"]);
+    assert.equal(applied.code, 0, applied.stderr);
+    assert.match(applied.stdout, /2 linked, 2 links made/);
     assert.match((await exec(["--sample", out, "--now"])).stderr, /Unknown argument --now/);
     assert.match((await exec(["--sample"])).stderr, /--sample needs a value/);
     assert.match((await exec(["--sample", out], { PATH: process.env.PATH })).stderr, /Set ANYMEM_URL and ANYMEM_TOKEN/);
@@ -103,4 +116,42 @@ test("the command line reads the environment, writes the sample file, and refuse
     server.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("a walk that stops after a page says how to resume it with the same start and the cursor", async () => {
+  let n = 0;
+  const fetchFn = async () => (n++ === 0 ? Response.json(pages(6)(0)) : Response.json({ error: "boom" }, { status: 500 }));
+  await assert.rejects(run({ url: "https://worker.test", headers: {}, apply: true, start: 777, fetchFn, out: () => {} }), /answered 500 boom\. Resume with --apply --days 7 --before 777 --cursor '3'/);
+});
+
+test("--before is sent as the walk's start on every page", async () => {
+  const urls = [];
+  const fetchFn = async (url) => {
+    urls.push(new URL(url));
+    return Response.json(pages(4)(Number(new URL(url).searchParams.get("cursor") ?? 0)));
+  };
+  await run({ url: "https://worker.test", headers: {}, before: 123, fetchFn, out: () => {} });
+  assert.equal(urls.length, 2);
+  assert.ok(urls.every((u) => u.searchParams.get("before") === "123"), urls.join("\n"));
+});
+
+test("the start the Worker answers with is sent on every later page", async () => {
+  const urls = [];
+  const fetchFn = async (url) => {
+    urls.push(new URL(url));
+    return Response.json({ ...pages(4)(Number(new URL(url).searchParams.get("cursor") ?? 0)), before: 100 });
+  };
+  await run({ url: "https://worker.test", headers: {}, start: 999, fetchFn, out: () => {} });
+  assert.deepEqual(urls.map((u) => u.searchParams.get("before")), ["999", "100"]);
+});
+
+test("a walk whose first page fails still says how to rerun it with the same start", async () => {
+  const fetchFn = async () => Response.json({ error: "boom" }, { status: 500 });
+  await assert.rejects(run({ url: "https://worker.test", headers: {}, apply: true, start: 777, fetchFn, out: () => {} }), /answered 500 boom\. Resume with --apply --days 7 --before 777$/);
+});
+
+test("a resume hint prints a cursor with a space or a quote as one shell word", async () => {
+  let n = 0;
+  const fetchFn = async () => (n++ === 0 ? Response.json({ ok: true, memories: [], next_cursor: "5:notes.v1 it's" }) : Response.json({ error: "boom" }, { status: 500 }));
+  await assert.rejects(run({ url: "https://worker.test", headers: {}, start: 9, fetchFn, out: () => {} }), (err) => err.message.endsWith(`--cursor '5:notes.v1 it'\\''s'`) || assert.fail(err.message));
 });

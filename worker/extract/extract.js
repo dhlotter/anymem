@@ -135,7 +135,7 @@ Empty is the usual correct answer. Most sessions yield zero or one memory. If yo
 
 Memory items have these fields: "type" (user, feedback, project or reference), "name" (kebab-case slug, 60 characters max), "description" (one line used for recall, 160 characters max), "body" (the fact; for feedback and project add a line starting **Why:** and a line starting **How to apply:**; plain sentences, no dashes joining clauses).
 
-A memory item may also carry "subject": {"name": the name as written in the memory, "kind": one of ${KINDS.join(", ")}}. Set it only when the memory introduces a named person, pet, vehicle, property, project or topic that has its own identity ("Pip is my dog" gives name Pip, kind pet; "the Corolla needs new tyres in June" gives name Corolla, kind asset). Never set it for a general rule or preference, and never for a company or a tool unless it is the user's own project. At most one subject per memory, and leave it out when unsure.
+A memory item may also carry "subject": {"name": the name as written in the memory, "kind": one of ${KINDS.join(", ")}}. Set it only when the memory introduces a named person, pet, vehicle, property, product, project or topic that has its own identity ("Pip is my dog" gives name Pip, kind pet; "the Corolla needs new tyres in June" gives name Corolla, kind asset; "Fieldnotes is the app the user builds for field notes" gives name Fieldnotes, kind product when it is an app or service the user builds or sells). Never set it for a general rule or preference, and never for a company or a tool unless it is the user's own product or project. At most one subject per memory, and leave it out when unsure.
 
 Answer with JSON only: {"items": [ ... ]}. Use {"items": []} when nothing qualifies.
 

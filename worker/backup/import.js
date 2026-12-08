@@ -2,11 +2,12 @@
 // versions and questions, so sending a page twice changes nothing. Rows are stored as they are, so ids, times, validity,
 // the trash time and the content come back exactly. Search keys are not imported. After the last page call /admin/reindex.
 // The links, the link rejections, the subjects and the devices go in with the page that reaches the end of the entries list.
-import { badRequest, HttpError } from "../http.js";
+import { badRequest, conflict, HttpError } from "../http.js";
 import { FTS_INSERT } from "../memory/store.js";
 import { memoryIdFits } from "../search/chunk.js";
 import { clearIneligible } from "../subjects/clear.js";
 import { SHED_ALL_SQL } from "../subjects/private.js";
+import { KINDS as SUBJECT_KINDS, STATUSES as SUBJECT_STATUSES } from "../subjects/store.js";
 import { MEMORY_COLUMNS } from "./export.js";
 
 const PARALLEL = 10;
@@ -15,8 +16,6 @@ const LINK_BATCH = 100;
 const MAX_HASH_CHARS = 128;
 const MAX_REASON_CHARS = 64;
 const HASH = /^[0-9a-f]{64}$/;
-const SUBJECT_KINDS = ["person", "pet", "asset", "project", "area", "topic"];
-const SUBJECT_STATUSES = ["proposed", "active", "stale", "retired"];
 const REQUIRED_TEXT = ["id", "content", "content_hash"];
 const OPTIONAL_TEXT = ["name", "description", "body", "harness", "session", "project"];
 const REQUIRED_TIME = ["valid_from", "created_at", "updated_at"];
@@ -206,6 +205,12 @@ export async function importV2(env, body, { offset, limit }, memoryIds, { now = 
   if (!Array.isArray(reactivate) || !reactivate.every((x) => typeof x === "string")) throw badRequest("reactivate_devices must be a list of device ids.");
   checkChild(lists.versions, "versions", { seq: "number", snapshot: "string", reason: "string", created_at: "number" });
   checkChild(lists.questions, "questions", { position: "number", text: "string", created_at: "number" });
+  // A backup from a newer schema may hold rows this store cannot take, such as a subject kind it does not know. A dropped private
+  // subject row would leave its card and members readable by every device, so the whole import is refused before anything is written.
+  if (Number.isInteger(body.schema_version)) {
+    const mine = Number((await db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").first())?.value ?? 0);
+    if (body.schema_version > mine) throw conflict(`This backup is from schema ${body.schema_version} and this store is at ${mine}. Upgrade the Worker and run its migrations first.`, "schema_newer");
+  }
 
   const page = body.entries.slice(offset, offset + limit);
   const nextOffset = offset + page.length;

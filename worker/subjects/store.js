@@ -3,11 +3,11 @@
 // A memory is a member when an `about` link runs from it to the card.
 import { badRequest, conflict, notFound } from "../http.js";
 import { createStore } from "../memory/store.js";
-import { parseMemory } from "../memory/parse.js";
+import { MAX_TAGS, parseMemory } from "../memory/parse.js";
 import { LIVE } from "../system.js";
 import { DROP_PRIVATE_EVIDENCE_SQL, SHED_ON_SHARE_SQL } from "./private.js";
 
-export const KINDS = ["person", "pet", "asset", "project", "area", "topic"];
+export const KINDS = ["person", "pet", "asset", "product", "project", "area", "topic"];
 export const STATUSES = ["proposed", "active", "stale", "retired"];
 /** The statuses a person may set. The other two belong to the system. */
 export const SETTABLE_STATUSES = ["active", "retired"];
@@ -17,12 +17,13 @@ export const SCOPES = ["shared", "private"];
  * brief written by hand that the nightly step never rebuilds. Saving a brief through update sets it, and null removes it.
  */
 export const FIELD_KEYS = {
-  person: ["relationship", "known_as", "work", "contact", "birthday", "brief_pinned"],
-  pet: ["name", "species", "breed", "born", "vet", "status", "health_note", "brief_pinned"],
-  asset: ["type", "name", "identifier", "acquired", "status", "value_note", "brief_pinned"],
-  project: ["what", "status", "owner", "repo", "brief_pinned"],
-  area: ["what", "status", "brief_pinned"],
-  topic: ["what", "brief_pinned"],
+  person: ["relationship", "known_as", "work", "contact", "birthday", "notes_at", "brief_pinned"],
+  pet: ["name", "species", "breed", "born", "vet", "status", "health_note", "notes_at", "brief_pinned"],
+  asset: ["type", "name", "identifier", "acquired", "status", "value_note", "notes_at", "brief_pinned"],
+  product: ["what", "status", "repo", "url", "notes_at", "brief_pinned"],
+  project: ["what", "status", "owner", "repo", "notes_at", "brief_pinned"],
+  area: ["what", "status", "notes_at", "brief_pinned"],
+  topic: ["what", "notes_at", "brief_pinned"],
 };
 
 export const MEMBER_CAP = 200;
@@ -86,11 +87,14 @@ export function mergeFields(kind, current, input, at) {
   if (input === null || typeof input !== "object" || Array.isArray(input)) throw badRequest("fields must be an object.", "bad_field");
   const out = { ...current };
   for (const [key, value] of Object.entries(input)) {
-    if (!FIELD_KEYS[kind].includes(key)) throw badRequest(`${key} is not a field of a ${kind}. Use ${FIELD_KEYS[kind].join(", ")}.`, "bad_field");
+    // Removing a key the subject holds is allowed whatever the kind, so a subject that changes kind can drop a field its new kind does
+    // not have. Any other null key is a typo, and a 200 would hide it.
     if (value === null) {
+      if (!Object.hasOwn(current, key) && !FIELD_KEYS[kind].includes(key)) throw badRequest(`${key} is not a field of this ${kind}.`, "bad_field");
       delete out[key];
       continue;
     }
+    if (!FIELD_KEYS[kind].includes(key)) throw badRequest(`${key} is not a field of a ${kind}. Use ${FIELD_KEYS[kind].join(", ")}.`, "bad_field");
     out[key] = { value: checkText(value, MAX_VALUE_CHARS, `The value of ${key} (send null to remove it)`, "bad_field"), confirmed_at: at, source: "user" };
   }
   return out;
@@ -113,10 +117,14 @@ function withPin(fields, brief) {
 /** The text of a card memory. The name line is the slug, the description holds the display name. */
 const cardContent = ({ slug, kind, name, brief }) => `---\nname: ${slug}\ndescription: ${kind} card for ${name}\nmetadata:\n  type: project\n---\n\n${brief}`;
 
-/** The display name sits in the card's description after "<kind> card for ". A card that was edited by hand falls back to the slug. */
-const nameOf = (row) => (row.description.startsWith(`${row.kind} card for `) ? row.description.slice(`${row.kind} card for `.length) : row.slug);
+const CARD_DESCRIPTION = new RegExp(`^(?:${KINDS.join("|")}) card for (.+)$`, "s");
+/**
+ * The display name sits in the card's description after "<kind> card for ". Any kind's prefix counts, so a card version from before a
+ * kind change (an undo) or a half written one still gives the name. A card that was edited by hand falls back to the slug.
+ */
+export const nameOf = (row) => CARD_DESCRIPTION.exec(row.description ?? "")?.[1] ?? row.slug;
 
-const PICK = "s.id, s.slug, s.kind, s.status, s.scope, s.fields, s.aliases, s.created_at, s.updated_at, s.built_at, s.stale_reason, m.description, m.body";
+const PICK = "s.id, s.slug, s.kind, s.status, s.scope, s.fields, s.aliases, s.created_at, s.updated_at, s.built_at, s.stale_reason, m.description, m.body, m.updated_at AS card_updated_at";
 
 /**
  * @param {any} db the D1 binding
@@ -200,8 +208,9 @@ export function createSubjectStore(db, now = Date.now) {
 
     /**
      * Change a subject. fields merge (null removes a key), aliases replace the list, a new brief or name writes a new version of the card.
+     * A new kind is refused while the subject holds a field the new kind does not have, so no field is lost on the way.
      * @param {string} id
-     * @param {{name?: string, brief?: string, fields?: unknown, aliases?: unknown, scope?: string, status?: string}} f
+     * @param {{name?: string, kind?: string, brief?: string, fields?: unknown, aliases?: unknown, scope?: string, status?: string}} f
      */
     async update(id, f) {
       const cur = await row("id", id);
@@ -214,6 +223,14 @@ export function createSubjectStore(db, now = Date.now) {
         set.status = f.status;
       }
       if (f.aliases !== undefined) set.aliases = JSON.stringify(checkAliases(f.aliases));
+      const kind = f.kind === undefined ? cur.kind : checkKind(f.kind);
+      const rekind = kind !== cur.kind;
+      // The card says the kind too, in its description and its subject-kind tag. An undo of the card can bring back an old kind in
+      // either, so asking for the kind the row holds writes both again when one is off.
+      // Read only when the card may be written: an edit of aliases, scope or status alone never needs them.
+      const maybeCard = f.kind !== undefined || f.name !== undefined || f.brief !== undefined || (f.status === "active" && cur.status === "retired");
+      const cardTags = maybeCard ? (await db.prepare("SELECT tag FROM memory_tags WHERE memory_id = ?").bind(id).all()).results.map((r) => r.tag) : [];
+      const recard = rekind || (f.kind !== undefined && (!String(cur.description ?? "").startsWith(`${kind} card for `) || !cardTags.includes(`subject-kind:${kind}`)));
       const name = f.name === undefined ? nameOf(cur) : checkName(f.name);
       // A dismissed proposal that comes back is a subject now, and the one line the system wrote is not a brief, the same as when it is accepted.
       const revived = f.status === "active" && cur.status === "retired" && f.brief === undefined && cur.body.trim() === PROPOSED_BRIEF;
@@ -221,21 +238,47 @@ export function createSubjectStore(db, now = Date.now) {
       // A changed brief was written by a person, so it is pinned too, unless the same request says otherwise.
       const written = f.brief !== undefined && brief !== cur.body.trim();
       const fieldsIn = written ? withPin(f.fields, brief) : f.fields;
-      if (fieldsIn !== undefined) set.fields = JSON.stringify(mergeFields(cur.kind, JSON.parse(cur.fields), fieldsIn, at));
+      const fieldsNow = fieldsIn === undefined ? JSON.parse(cur.fields) : mergeFields(kind, JSON.parse(cur.fields), fieldsIn, at);
+      if (fieldsIn !== undefined) set.fields = JSON.stringify(fieldsNow);
+      if (rekind) {
+        const kept = Object.keys(fieldsNow).filter((key) => !FIELD_KEYS[kind].includes(key));
+        if (kept.length) throw badRequest(`A ${kind} has no field ${kept.join(", ")}. Send it as null to remove it.`, "bad_field");
+        set.kind = kind;
+      }
       // The person's text cites no memory. The links of an earlier system build go in the same batch as the new text, or forgetting a
       // memory that build cited would blank the person's own brief and its versions.
       const own = written ? [db.prepare("DELETE FROM links WHERE source_id = ? AND link_type = 'derived_from'").bind(id)] : [];
-      if (f.name !== undefined || f.brief !== undefined || revived) await memories.update({ id, content: cardContent({ slug: cur.slug, kind: cur.kind, name, brief }), extra: own });
+      // The kind is in the card's description and its subject-kind tag, so every new version of the card writes both with the row's
+      // kind, and a name or brief edit after an undo cannot leave the tag behind. Its other tags stay.
+      const others = cardTags.filter((t) => !t.startsWith("subject-kind:"));
+      const tags = [...others, `subject-kind:${kind}`];
       set.updated_at = at;
       const columns = Object.keys(set);
-      const save = db.prepare(`UPDATE subjects SET ${columns.map((c) => `${c} = ?`).join(", ")} WHERE id = ?`).bind(...columns.map((c) => set[c]), id);
+      // The kind and the fields were checked against each other as they were read. When either changes, the row must still hold what was
+      // read, or a write between the read and this one could leave a field the kind does not have. A row that changed gets a NULL kind,
+      // which the NOT NULL constraint refuses, so the whole batch (the card too) is rolled back and the caller gets stale_update.
+      const guarded = rekind || fieldsIn !== undefined;
+      const plain = columns.filter((c) => c !== "kind");
+      const guard = guarded ? ", kind = CASE WHEN kind = ? AND fields = ? THEN ? ELSE NULL END" : "";
+      const save = db.prepare(`UPDATE subjects SET ${plain.map((c) => `${c} = ?`).join(", ")}${guard} WHERE id = ?`).bind(...plain.map((c) => set[c]), ...(guarded ? [cur.kind, cur.fields, kind] : []), id);
       // A dismissed proposal that comes back turns into a shared subject, so evidence memories that have a private link since lose their link first.
       // A private subject that turns shared the same: its members that also belong to another private subject lose the system's link to it.
       const first = [];
       if (f.status === "active" && cur.status === "retired") first.push(db.prepare(`${DROP_PRIVATE_EVIDENCE_SQL} AND EXISTS (SELECT 1 FROM memories WHERE id = ? AND status = 'pending')`).bind(id, id));
       if (f.scope === "shared" && cur.scope === "private") first.push(db.prepare(SHED_ON_SHARE_SQL).bind(id, id));
-      if (first.length) await db.batch([...first, save]);
-      else await save.run();
+      // The card and the subject row are written in one batch, so a kind change can never leave the card and the row disagreeing.
+      // The card write carries the revision that was read, so a clear (a forget, a move to private) between the read and this write is never undone.
+      const writesCard = f.name !== undefined || f.brief !== undefined || revived || recard;
+      // The kind tag needs a place. A card whose other tags fill every place lost its kind tag by hand, and the edit says so. Hashtags a new brief adds are counted later, by parseMemory.
+      if (writesCard && others.length >= MAX_TAGS && !cardTags.includes(`subject-kind:${kind}`)) throw badRequest(`This card has ${others.length} other tags, so its subject-kind tag does not fit. Remove one and retry.`, "bad_tag");
+      try {
+        if (writesCard) await memories.update({ id, content: cardContent({ slug: cur.slug, kind, name, brief }), tags, ifUpdatedAt: cur.card_updated_at, extra: [...own, ...first, save] });
+        else if (first.length) await db.batch([...first, save]);
+        else await save.run();
+      } catch (err) {
+        if (/NOT NULL constraint failed: subjects\.kind/.test(String(err?.message))) throw conflict("The subject changed since it was read. Read it again and retry.", "stale_update");
+        throw err;
+      }
       // A dismissed proposal still has a pending card. Bringing the subject back makes the card active too, or recall would never offer it.
       if (f.status === "active" && (await db.prepare("SELECT status FROM memories WHERE id = ?").bind(id).first())?.status === "pending") await memories.setStatus(id, "active");
       return get(id);

@@ -445,7 +445,7 @@ test("Edit fields sends only what changed, and an emptied box removes the field"
   await openCard(w);
   w.root.querySelector('[data-action="subject-form"][data-form-name="fields"]').click();
   const form = panelOf(w).querySelector('form[data-form="subject-fields"]');
-  assert.deepEqual([...form.querySelectorAll("input")].map((i) => i.name), ["name", "species", "breed", "born", "vet", "status", "health_note"], "the keys of a pet");
+  assert.deepEqual([...form.querySelectorAll("input")].map((i) => i.name), ["name", "species", "breed", "born", "vet", "status", "health_note", "notes_at"], "the keys of a pet");
   assert.equal(form.querySelector('input[name="vet"]').value, "Dr Dana");
   form.querySelector('input[name="breed"]').value = " terrier ";
   form.querySelector('input[name="vet"]').value = "";

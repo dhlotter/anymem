@@ -74,9 +74,9 @@ MIN_USER_CHARS = 150           # fewer user characters than this in the delta an
 LASTING_RE = re.compile(r"\b(?:birthday|bday|b-day)\b", re.I)
 MIN_USER_CHARS_FACT = 30
 TYPES = ("user", "feedback", "project", "reference")
-SUBJECT_KINDS = ("person", "pet", "asset", "project", "area", "topic")  # the Worker's subject kinds
+SUBJECT_KINDS = ("person", "pet", "asset", "product", "project", "area", "topic")  # the Worker's subject kinds
 # Names that name nothing. The Worker holds the full list and refuses these again, this only saves a hint that cannot work.
-GENERIC_SUBJECTS = frozenset("the a an it this that user thing project work home team me my i you we they someone something people person company app code repo task topic area".split())
+GENERIC_SUBJECTS = frozenset("the a an it this that user thing project work home team me my i you we they someone something people person company app product products asset assets code repo task topic area".split())
 SECRET_RE = re.compile(
     r"(sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{12,}"
     r"|Bearer\s+[A-Za-z0-9._~+/-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY)")
@@ -110,7 +110,7 @@ Separately from memories: when the USER states a fact about themselves that belo
 
 Likewise, when the USER tells you who another person is to them, or states a lasting fact about that person that helps work with them (relationship, what they do, where they work, language, how they like to be contacted, their email or phone when the user gives it for later use), return it as {"type": "person", "name": the name as the user used it, "field": one of relationship, name, last-name, known-as, email, phone, work, birthday, language, contact-preference, note, "value": the value only, "said": the user's own words copied exactly from one of their USER turns}. A person needs a relationship to the user before anything else is kept, so give the relationship element first (when the user only asks you to send or write to them, skip it, that is enough). For a birthday give the date as the user said it, such as \"today\", \"tomorrow\" or \"11 October\", and do not convert it yourself. A birthday is a lasting fact worth keeping even from a very short session: when the user writes "its zucks bday today, send him a message", return {"type": "person", "name": "Zuck", "field": "birthday", "value": "today", "said": "its zucks bday today"}. Only what the user said about them. Never a guess, never a description of their character, mood or private life, never health, money, legal or ID details about anyone. A person element does not count towards the limit below.
 
-A memory element may also carry "subject": {"name": the name as written in the memory, "kind": one of person, pet, asset, project, area, topic}. Set it only when the memory introduces a named person, pet, vehicle, property, project or topic that has its own identity ("Pip is my dog" gives name Pip, kind pet; "the Corolla needs new tyres in June" gives name Corolla, kind asset). Never set it for a general rule or preference, and never for a company or a tool unless it is the user's own project. At most one subject per memory, and leave it out when unsure.
+A memory element may also carry "subject": {"name": the name as written in the memory, "kind": one of person, pet, asset, product, project, area, topic}. Set it only when the memory introduces a named person, pet, vehicle, property, product, project or topic that has its own identity ("Pip is my dog" gives name Pip, kind pet; "the Corolla needs new tyres in June" gives name Corolla, kind asset; "Fieldnotes is the app the user builds for field notes" gives name Fieldnotes, kind product when it is an app or service the user builds or sells). Never set it for a general rule or preference, and never for a company or a tool unless it is the user's own product or project. At most one subject per memory, and leave it out when unsure.
 
 If you are unsure a fact is durable, drop it. Most sessions yield zero or one memory. Returning [] is correct and common. At most %d.
 

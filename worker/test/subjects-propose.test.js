@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "./helpers/app.js";
-import { rows as plainRows } from "./helpers/maintenance.js";
+import { rows as plainRows, storeOf } from "./helpers/maintenance.js";
 import { indexMemories } from "../search/indexer.js";
 import { createProposed, MAX_PROPOSED, PROPOSED_BRIEF, proposeFromHint, slugOf } from "../subjects/propose.js";
 import { autoOn } from "../subjects/auto.js";
@@ -45,7 +45,7 @@ test("a valid hint makes a proposed subject with a pending card and one about li
   assert.deepEqual([subject.slug, subject.kind, subject.status, subject.scope, subject.fields], ["pip", "pet", "proposed", "shared", "{}"]);
   const card = await cardOf(app, subject.id);
   assert.deepEqual([card.status, card.origin, card.type, card.name, card.description, card.body], ["pending", "system", "project", "pip", "pet card for Pip", PROPOSED_BRIEF]);
-  assert.deepEqual((await rows(app, "SELECT tag FROM memory_tags WHERE memory_id = ? ORDER BY tag", subject.id)).map((r) => r.tag), ["subject", "subject-kind:pet", "subject:pip"]);
+  assert.deepEqual((await rows(app, "SELECT tag FROM memory_tags WHERE memory_id = ? ORDER BY tag", subject.id)).map((r) => r.tag), ["subject", "subject-kind:pet", "subject-source:hint", "subject:pip"]);
   assert.deepEqual(await linksTo(app, subject.id), [{ source_id: memory, link_type: "about", made_by: "system", confidence: 1 }]);
   const listed = (await app.call("/subjects?status=proposed")).json.subjects;
   assert.deepEqual(listed.map((s) => [s.slug, s.status, s.member_count, s.name]), [["pip", "proposed", 1, "Pip"]]);
@@ -146,7 +146,7 @@ test("two proposals for one slug at once make one subject, and the loser leaves 
 test("a generic name is refused, whatever the case and the article", async () => {
   const app = await createApp({ env: ON });
   const memory = (await put(app, "Some note.")).json.id;
-  const names = ["the", "it", "user", "thing", "project", "work", "home", "team", "me", "The Team", "my home", "Work", "someone", "something", "2024", "stuff", "people", "assistant", "client", "Test"];
+  const names = ["the", "it", "user", "thing", "project", "work", "home", "team", "me", "The Team", "my home", "Work", "someone", "something", "2024", "stuff", "people", "assistant", "client", "Test", "the product", "our product", "Assets"];
   for (const name of names) {
     const res = await createProposed(app.env, { name, kind: "topic", evidence: [{ id: memory, confidence: 1 }], now: clock(app) });
     assert.deepEqual([name, res.ok, res.reason], [name, false, "generic"]);
@@ -318,6 +318,89 @@ test("by default the first memory that names a subject only remembers it, the se
   assert.equal(subject.status, "proposed");
   assert.deepEqual((await linksTo(app, subject.id)).map((l) => l.source_id).sort(), [first.id, second.id].sort());
   assert.deepEqual(await candidateNames(app), [], "the remembered mention is forgotten once it is a proposal");
+});
+
+test("with SUBJECTS_AUTO_ACCEPT on, the second mention of a named thing makes an active subject with no click", async () => {
+  const app = await createApp({ env: { ...DEFAULT_ON, SUBJECTS_AUTO_ACCEPT: "on" } });
+  const first = (await put(app, "Pip is my dog, a small brown beagle who hates thunder.", { subject: PIP_HINT })).json;
+  assert.equal((await subjectRows(app)).length, 0, "one mention is still not a subject");
+  const second = (await put(app, "Pip needs a walk before the rain starts, the beagle gets restless.", { subject: PIP_HINT })).json;
+  const [subject] = await subjectRows(app);
+  assert.deepEqual([subject.slug, subject.status], ["pip", "active"]);
+  const card = await cardOf(app, subject.id);
+  assert.deepEqual([card.status, card.body], ["active", ""], "the card is live and the one line proposal brief is gone");
+  assert.deepEqual((await linksTo(app, subject.id)).map((l) => l.source_id).sort(), [first.id, second.id].sort());
+  assert.equal((await app.call("/recall?subject=pip")).status, 200, "recall serves it at once");
+  const audit = await rows(app, "SELECT actor_id, route, script FROM audit WHERE actor_kind = 'system' ORDER BY ts, route");
+  assert.deepEqual(audit.map((a) => a.route).sort(), ["accept.subject", "propose.subject"]);
+});
+
+test("SUBJECTS_AUTO_ACCEPT leaves a topic, and every hint while the switch is off, waiting for a click", async () => {
+  const on = await createApp({ env: { ...ON, SUBJECTS_AUTO_ACCEPT: "on" } });
+  await put(on, "Sourdough baking is my weekend hobby, I keep a starter called Bubbles.", { subject: { name: "Sourdough", kind: "topic" } });
+  assert.deepEqual((await subjectRows(on)).map((r) => [r.slug, r.status]), [["sourdough", "proposed"]]);
+  const off = await createApp({ env: ON });
+  await put(off, PIP, { subject: PIP_HINT });
+  assert.deepEqual((await subjectRows(off)).map((r) => [r.slug, r.status]), [["pip", "proposed"]]);
+});
+
+const AUTO = { ...ON, SUBJECTS_AUTO_ACCEPT: "on" };
+
+test("a named thing is accepted with no click even when the proposal queue is full, and a topic is still refused", async () => {
+  const app = await createApp({ env: AUTO });
+  for (let i = 0; i < MAX_PROPOSED; i++) {
+    const id = (await put(app, `Zorbo${"abcdefghijklmnopqrstuvwxyz"[i]} is a garden topic we keep notes on, number ${i}.`)).json.id;
+    assert.equal((await createProposed(app.env, { name: `Zorbo${"abcdefghijklmnopqrstuvwxyz"[i]}`, kind: "topic", evidence: [{ id, confidence: 1 }], now: clock(app) })).ok, true);
+  }
+  await put(app, PIP, { subject: PIP_HINT });
+  assert.equal((await subjectRows(app)).find((r) => r.slug === "pip")?.status, "active");
+  const topic = (await put(app, "Sourdough baking is my weekend hobby, I keep a starter.")).json.id;
+  assert.deepEqual(await proposeFromHint(app.env, { memoryId: topic, hint: { name: "Sourdough", kind: "topic" }, now: clock(app) }), { ok: false, reason: "too_many" });
+});
+
+test("a named thing that waits from before the switch was on is accepted at its next mention", async () => {
+  const app = await createApp({ env: ON });
+  await put(app, PIP, { subject: PIP_HINT });
+  assert.equal((await subjectRows(app))[0].status, "proposed");
+  app.env.SUBJECTS_AUTO_ACCEPT = "on";
+  const res = await put(app, "Pip needs a walk before the rain starts, the beagle gets restless.", { subject: PIP_HINT });
+  assert.equal(res.json.ok, true);
+  assert.equal((await subjectRows(app))[0].status, "active");
+});
+
+test("a variant of a subject in use is left waiting for a click, so auto-accept never makes a duplicate", async () => {
+  const app = await createApp({ env: AUTO });
+  await addSubject(app, { slug: "lg-tv", kind: "asset", name: "LG TV" });
+  await put(app, "The LG webOS TV in the lounge needs a firmware update.", { subject: { name: "LG webOS TV", kind: "asset" } });
+  assert.equal((await subjectRows(app)).find((r) => r.slug === "lg-webos-tv")?.status, "proposed");
+});
+
+test("a remembered mention that was forgotten since does not count toward an accept", async () => {
+  const app = await createApp({ env: { ...DEFAULT_ON, SUBJECTS_AUTO_ACCEPT: "on" } });
+  const first = (await put(app, "Pip is my dog, a small brown beagle who hates thunder.", { subject: PIP_HINT })).json;
+  assert.equal((await post(app, "/forget", { id: first.id })).status, 200);
+  await put(app, "Pip needs a walk before the rain starts, the beagle gets restless.", { subject: PIP_HINT });
+  assert.deepEqual((await subjectRows(app)).map((r) => [r.slug, r.status]), [["pip", "proposed"]]);
+});
+
+test("a memory whose only subject was dismissed can carry a new hint", async () => {
+  const { app, memory } = await proposed();
+  assert.equal((await post(app, "/subject/dismiss", { slug: "pip" })).status, 200);
+  const res = await proposeFromHint(app.env, { memoryId: memory, hint: { name: "beagle", kind: "pet" }, now: clock(app) });
+  assert.notEqual(res.reason, "already_linked");
+});
+
+test("an automatic accept that fails leaves the proposal waiting and writes a 500 accept row, and an area always waits", async () => {
+  const app = await createApp({ env: AUTO });
+  const real = app.env.DB;
+  app.env.DB = new Proxy(real, { get: (t, k) => (k === "prepare" ? (sql) => { if (/UPDATE subjects SET status = 'active'/.test(sql)) throw new Error("D1 down"); return t.prepare(sql); } : typeof t[k] === "function" ? t[k].bind(t) : t[k]) });
+  await put(app, PIP, { subject: PIP_HINT });
+  app.env.DB = real;
+  assert.equal((await subjectRows(app))[0].status, "proposed");
+  const accept = await rows(app, "SELECT status FROM audit WHERE route = 'accept.subject'");
+  assert.deepEqual(accept.map((a) => a.status), [500]);
+  await put(app, "The garden is my weekend area of work, roses and beans.", { subject: { name: "Garden", kind: "area" } });
+  assert.equal((await subjectRows(app)).find((r) => r.slug === "garden")?.status, "proposed");
 });
 
 test("the same memory twice is one mention, not two", async () => {
@@ -621,7 +704,7 @@ test("the card is trashed between the click and the card update: accept answers 
   app.env.DB = {
     prepare: (sql) => {
       const st = real.prepare(sql);
-      if (!/^UPDATE subjects SET status = \?, updated_at = \?/.test(sql)) return st;
+      if (!/^UPDATE subjects SET status = (?:\?|'active'), updated_at = \?/.test(sql)) return st;
       return { bind: (...a) => ({ run: async () => { const r = await st.bind(...a).run(); await real.prepare("UPDATE memories SET deleted_at = ? WHERE id = ?").bind(app.clock.t, subject.id).run(); return r; } }) };
     },
     batch: (l) => real.batch(l),
@@ -634,4 +717,139 @@ test("the card is trashed between the click and the card update: accept answers 
   }
   assert.equal(res.status, 404, JSON.stringify(res.json));
   assert.equal((await subjectRows(app))[0].status, "proposed");
+});
+
+test("an accept that fails after the card went active puts the subject and the card back to proposed and pending", async () => {
+  const { app, subject } = await proposed();
+  const real = app.env.DB;
+  let clearing = false;
+  app.env.DB = new Proxy(real, { get: (t, k) => k === "prepare" ? (sql) => { if (/UPDATE memories SET body/.test(sql)) clearing = true; return t.prepare(sql); }
+    : k === "batch" ? (s) => { if (clearing) { clearing = false; throw new Error("D1 down"); } return t.batch(s); }
+    : typeof t[k] === "function" ? t[k].bind(t) : t[k] });
+  assert.equal((await post(app, "/subject/accept", { slug: "pip" })).status, 500);
+  app.env.DB = real;
+  assert.equal((await subjectRows(app))[0].status, "proposed");
+  const card = await cardOf(app, subject.id);
+  assert.deepEqual([card.status, card.body], ["pending", PROPOSED_BRIEF]);
+  assert.equal((await post(app, "/subject/accept", { slug: "pip" })).status, 200, "a second click still works");
+});
+
+// ---------------------------------------------------------------- review fixes: auto-accept of a waiting card, the cap, closed evidence, a removed link
+
+test("a hint that matches only the waiting variant of a subject in use adds evidence and leaves the variant waiting", async () => {
+  const app = await createApp({ env: AUTO });
+  await addSubject(app, { slug: "lg-tv", kind: "asset", name: "LG TV" });
+  await put(app, "The LG webOS TV in the lounge needs a firmware update.", { subject: { name: "LG webOS TV", kind: "asset" } });
+  const variant = (await subjectRows(app)).find((r) => r.slug === "lg-webos-tv");
+  assert.equal(variant?.status, "proposed");
+  // "LG webOS" is no variant of lg-tv itself, only of the waiting lg-webos-tv, which is a variant of lg-tv.
+  await put(app, "The LG webOS remote lost its pairing again after the update.", { subject: { name: "LG webOS", kind: "asset" } });
+  assert.deepEqual((await subjectRows(app)).map((r) => [r.slug, r.status]), [["lg-tv", "active"], ["lg-webos-tv", "proposed"]]);
+  assert.equal((await linksTo(app, variant.id)).length, 2, "the memory is more evidence for the waiting card");
+});
+
+test("a waiting project from nightly clustering is never accepted by a hint, it waits for a click", async () => {
+  const app = await createApp({ env: AUTO });
+  const evidence = [];
+  for (const text of ["The Greenhouse Build needs a frame of treated pine.", "The Greenhouse Build gets its glass panels in April."]) evidence.push({ id: (await put(app, text)).json.id, confidence: 0.8 });
+  const made = await createProposed(app.env, { name: "Greenhouse Build", kind: "project", evidence, now: clock(app), step: "cluster" });
+  assert.equal(made.ok, true, JSON.stringify(made));
+  await put(app, "The Greenhouse Build is on hold until the rain stops.", { subject: { name: "Greenhouse Build", kind: "project" } });
+  assert.deepEqual((await subjectRows(app)).map((r) => [r.slug, r.status]), [["greenhouse-build", "proposed"]]);
+  assert.equal((await linksTo(app, made.id)).length, 3, "the hint still added its memory as evidence");
+});
+
+test("a named thing past a full queue that cannot be accepted at once is taken back, so the queue stays at the cap", async () => {
+  const app = await createApp({ env: { ...DEFAULT_ON, SUBJECTS_AUTO_ACCEPT: "on" } });
+  const first = (await put(app, "Pip is my dog, a small brown beagle who hates thunder.", { subject: PIP_HINT })).json.id;
+  assert.equal((await subjectRows(app)).length, 0, "the first mention is only remembered");
+  const id = (await put(app, "A note for the evidence.")).json.id;
+  for (let i = 0; i < MAX_PROPOSED; i++) assert.equal((await createProposed(app.env, { name: `Topic number ${"abcdefghijklmnopqrstuvwxyz"[i % 26]}${"abcdefghijklmnopqrstuvwxyz"[Math.floor(i / 26)]}`, kind: "topic", evidence: [{ id, confidence: 1 }], now: clock(app), step: "cluster" })).ok, true);
+  assert.equal((await post(app, "/forget", { id: first })).status, 200);
+  const second = (await put(app, "Pip needs a walk before the rain starts, the beagle gets restless.")).json.id;
+  assert.deepEqual(await proposeFromHint(app.env, { memoryId: second, hint: PIP_HINT, now: clock(app) }), { ok: false, reason: "too_many" });
+  assert.equal((await rows(app, "SELECT COUNT(*) AS n FROM subjects WHERE status = 'proposed'"))[0].n, MAX_PROPOSED);
+  assert.deepEqual(await rows(app, "SELECT id FROM subjects WHERE slug = 'pip'"), [], "no proposal for pip");
+  assert.equal((await rows(app, "SELECT COUNT(*) AS n FROM memories WHERE origin = 'system' AND deleted_at IS NULL"))[0].n, MAX_PROPOSED, "its card is in the trash");
+});
+
+test("a proposal accepted a moment before it is taken back keeps its card out of the trash", async () => {
+  const app = await createApp({ env: { ...DEFAULT_ON, SUBJECTS_AUTO_ACCEPT: "on" } });
+  const first = (await put(app, "Pip is my dog, a small brown beagle who hates thunder.", { subject: PIP_HINT })).json.id;
+  const id = (await put(app, "A note for the evidence.")).json.id;
+  for (let i = 0; i < MAX_PROPOSED; i++) assert.equal((await createProposed(app.env, { name: `Topic number ${"abcdefghijklmnopqrstuvwxyz"[i % 26]}${"abcdefghijklmnopqrstuvwxyz"[Math.floor(i / 26)]}`, kind: "topic", evidence: [{ id, confidence: 1 }], now: clock(app), step: "cluster" })).ok, true);
+  assert.equal((await post(app, "/forget", { id: first })).status, 200);
+  const second = (await put(app, "Pip needs a walk before the rain starts, the beagle gets restless.")).json.id;
+  // Another request accepts the proposal between the failed auto accept and the take back.
+  const real = app.env.DB;
+  const racing = Object.create(real);
+  racing.prepare = (sql) => {
+    const st = real.prepare(sql);
+    if (!/^DELETE FROM subjects WHERE id = \? AND status = 'proposed'/.test(sql)) return st;
+    return { bind: (...a) => ({ run: async () => (await real.prepare("UPDATE subjects SET status = 'active' WHERE id = ?").bind(a[0]).run(), st.bind(...a).run()) }) };
+  };
+  await proposeFromHint({ ...app.env, DB: racing }, { memoryId: second, hint: PIP_HINT, now: clock(app) });
+  const [pip] = await rows(app, "SELECT id, status FROM subjects WHERE slug = 'pip'");
+  assert.equal(pip.status, "active");
+  assert.equal((await cardOf(app, pip.id)).deleted_at, null, "the accepted card is not in the trash");
+});
+
+test("a remembered mention that was superseded since is not linked and does not count toward an accept", async () => {
+  const app = await createApp({ env: { ...DEFAULT_ON, SUBJECTS_HINT_MENTIONS: "2", SUBJECTS_AUTO_ACCEPT: "on" } });
+  const a = (await put(app, "Pip is my dog, a small brown beagle who hates thunder.", { subject: PIP_HINT })).json.id;
+  const b = (await put(app, "Pip needs a walk before the rain starts, the beagle gets restless.")).json.id;
+  await storeOf(app).supersede(a, b, app.clock.t);
+  assert.deepEqual(await proposeFromHint(app.env, { memoryId: b, hint: PIP_HINT, now: clock(app) }), { ok: true });
+  const [pip] = await subjectRows(app);
+  assert.deepEqual([pip.slug, pip.status], ["pip", "proposed"]);
+  assert.deepEqual((await linksTo(app, pip.id)).map((l) => l.source_id), [b], "the closed memory is no evidence");
+});
+
+test("a memory a person unlinked from a waiting proposal is not linked again when its hint comes back", async () => {
+  const { app, memory, subject } = await proposed();
+  assert.equal((await post(app, "/unlink", { source_id: memory, target_id: subject.id, type: "about" })).status, 200);
+  assert.equal((await rows(app, "SELECT COUNT(*) AS n FROM link_rejections WHERE source_id = ? AND target_id = ?", memory, subject.id))[0].n, 1);
+  assert.deepEqual(await proposeFromHint(app.env, { memoryId: memory, hint: PIP_HINT, now: clock(app) }), { ok: false, reason: "no_evidence" });
+  assert.deepEqual(await linksTo(app, subject.id), []);
+});
+
+test("a pending memory is never evidence for a proposal", async () => {
+  const app = await createApp({ env: DEFAULT_ON });
+  const live = (await put(app, "The Greenhouse Build needs a frame of treated pine.")).json.id;
+  const held = (await put(app, "The Greenhouse Build gets its glass panels in April.")).json.id;
+  await app.env.DB.prepare("UPDATE memories SET status = 'pending' WHERE id = ?").bind(held).run();
+  const made = await createProposed(app.env, { name: "Greenhouse Build", kind: "project", evidence: [{ id: live, confidence: 1 }, { id: held, confidence: 1 }], now: clock(app) });
+  assert.equal(made.linked, 1, JSON.stringify(made));
+  assert.deepEqual((await linksTo(app, made.id)).map((l) => l.source_id), [live]);
+});
+
+test("a waiting project a hint made is accepted by a later hint once auto accept is on", async () => {
+  const app = await createApp({ env: DEFAULT_ON });
+  const hint = { name: "Greenhouse Build", kind: "project" };
+  const ids = [];
+  for (const text of ["The Greenhouse Build needs a frame of treated pine.", "The Greenhouse Build gets its glass panels in April.", "The Greenhouse Build is on hold until the rain stops."]) ids.push((await put(app, text)).json.id);
+  await proposeFromHint(app.env, { memoryId: ids[0], hint, now: clock(app) });
+  assert.deepEqual(await proposeFromHint(app.env, { memoryId: ids[1], hint, now: clock(app) }), { ok: true });
+  assert.deepEqual((await subjectRows(app)).map((r) => [r.slug, r.status]), [["greenhouse-build", "proposed"]]);
+  const res = await proposeFromHint({ ...app.env, SUBJECTS_AUTO_ACCEPT: "on" }, { memoryId: ids[2], hint, now: clock(app) });
+  assert.equal(res.accepted, "greenhouse-build", JSON.stringify(res));
+});
+
+test("a named thing that read a queue with room is still taken back when it is not accepted and the queue filled meanwhile", async () => {
+  const app = await createApp({ env: { ...DEFAULT_ON, SUBJECTS_AUTO_ACCEPT: "on" } });
+  const first = (await put(app, "Pip is my dog, a small brown beagle who hates thunder.", { subject: PIP_HINT })).json.id;
+  const id = (await put(app, "A note for the evidence.")).json.id;
+  for (let i = 0; i < MAX_PROPOSED; i++) assert.equal((await createProposed(app.env, { name: `Topic number ${"abcdefghijklmnopqrstuvwxyz"[i % 26]}${"abcdefghijklmnopqrstuvwxyz"[Math.floor(i / 26)]}`, kind: "topic", evidence: [{ id, confidence: 1 }], now: clock(app), step: "cluster" })).ok, true);
+  assert.equal((await post(app, "/forget", { id: first })).status, 200);
+  const second = (await put(app, "Pip needs a walk before the rain starts, the beagle gets restless.")).json.id;
+  // The first read still saw room, the way it did before other requests filled the queue.
+  const real = app.env.DB;
+  const stale = Object.create(real);
+  stale.prepare = (sql) => {
+    const st = real.prepare(sql);
+    if (!sql.includes("AS waiting")) return st;
+    return { bind: (...a) => ({ first: async () => ({ ...(await st.bind(...a).first()), waiting: 0 }) }) };
+  };
+  assert.deepEqual(await proposeFromHint({ ...app.env, DB: stale }, { memoryId: second, hint: PIP_HINT, now: clock(app) }), { ok: false, reason: "too_many" });
+  assert.equal((await rows(app, "SELECT COUNT(*) AS n FROM subjects WHERE status = 'proposed'"))[0].n, MAX_PROPOSED);
 });

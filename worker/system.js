@@ -76,6 +76,8 @@ export async function stats({ env, now }) {
     subjects_on: env.SUBJECTS === "on",
     subjects_auto: env.SUBJECTS_AUTO === "on",
     subjects_briefs: env.SUBJECTS_BRIEFS === "on",
+    brief_model: env.BRIEF_MODEL?.trim() || null,
+    subjects_auto_accept: env.SUBJECTS_AUTO_ACCEPT === "on",
     ...(await readStats(env.DB, now())),
     last_run: run ? { job: run.job, started_at: run.started_at, finished_at: run.finished_at, ok: run.ok === 1, summary: parseSummary(run.summary) } : null,
   });
