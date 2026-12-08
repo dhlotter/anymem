@@ -99,6 +99,10 @@ out, n, kinds = redact("secretkey " + aws)
 check("a bare AWS style secret key with slashes is redacted", aws not in out and "long_token" in kinds)
 b44 = "Qm9z" * 4 + "+" + "dGhl" * 5 + "/" + "Zm9v" + "="
 check("a 44 char base64 string with + and / is redacted", gone("long_token", b44))
+for keep in ["/srv/notes/vault/areas/Career/2017-10 - Acme/Acme.md", "/srv/notes/vault/areas/Vehicles/2021 Some Car/x.md",
+             "/srv/notes/vault/areas/Property/26 Main Road/26 Main Road.md"]:
+    check("a vault path with a year or number in a folder is kept: " + keep[24:46], redact(keep)[0] == keep and redact(keep)[1] == 0)
+check("a slash run with a part mixing letters and digits is still redacted", gone("long_token", "/srv/notes/vault/areas/Ab3dE5fG7h/2017"))
 mixed40 = "aB3dE5fG7h" * 4
 check("npm_ prefix token is redacted", gone("api_key", "npm_" + mixed40[:36]))
 check("hf_ prefix token is redacted", gone("api_key", "hf_" + mixed40[:36]))

@@ -12,6 +12,7 @@ What it covers, in this order:
      credential: the VALUE is replaced, the name stays
   3. any bare run of 32 or more letters and digits that mixes both, unless it is a git sha written after the word commit.
      Base64 runs that contain + or / (an AWS style secret key) count too when they mix upper case, lower case and digits.
+     A file path counts only when one part between its slashes mixes letters and digits: /vault/areas/Career/2017 stays.
      A run glued to an underscore or hyphen (npm_<token>, session_<hex>, <token>-tail) is caught when it is hex or mixes
      upper case, lower case and digits. Hyphenated slugs, dates, underscore names and runs of only letters or only digits
      are NOT secrets
@@ -59,6 +60,8 @@ B64 = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{32,}={0,2}")
 LONG = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9]{32,}(?![A-Za-z0-9])")
 _UPPER, _LOWER, _DIGIT, _HEX = (re.compile(p) for p in (r"[A-Z]", r"[a-z]", r"\d", r"[0-9a-fA-F]+\Z"))
 _COMMIT = re.compile(r"commit\s*[:#]?\s*$", re.I)
+# A folder or word between slashes: all letters or all digits, such as /srv/notes/areas/Vehicles/2021.
+_PATH_PART = re.compile(r"[A-Za-z]+|\d+")
 
 HOME = re.compile(r"(?<![\w~.])/(?:Users|home)/[^/\s\"'`<>:,;)\]}]+(?P<end>/|(?=[\s\"'`<>:,;)\]}]|$))")
 
@@ -97,6 +100,9 @@ def redact(text: str) -> "tuple[str, int, list]":
     def b64(m):
         s = m.group(0)
         if not (("+" in s or "/" in s) and _UPPER.search(s) and _LOWER.search(s) and _DIGIT.search(s)):
+            return s
+        if all(not part or _PATH_PART.fullmatch(part) for part in s.split("/")):
+            # ponytail: a path whose parts are plain words or numbers. A part that mixes letters and digits still counts as a token.
             return s
         bump("long_token")
         return _marker("long_token")

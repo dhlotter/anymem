@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+1. **File paths pass the secret filter.** A path such as `/srv/notes/areas/Vehicles/2021 Some Car/car.md` was refused as a token, because its first 32 characters mix upper case, lower case and digits. The filter now keeps a slash run whose parts are each all letters or all digits. A part that mixes letters and digits still counts as a token, so an AWS style secret key is still caught. Seen when a `notes_at` path held a year.
+
 ## [2.4.0] 2026-12-07
 
 Subjects do more of the work: they group by themselves, old memories join them, and a card reads as a note about the subject. The Worker, the hooks and the scripts change. Migration 0008 rebuilds the subjects table, and a rerun of `setup.py` applies it. Every brief is rebuilt once over the following nights, 8 a night, because the brief changed shape. A 2.4.0 backup restores only into a 2.4.0 or later Worker. The plugin version moves, so Codex needs the hooks approved again.
