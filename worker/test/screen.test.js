@@ -24,6 +24,8 @@ const secrets = {
   "a quoted JSON password": '{"password": "hunter2hunter2"}',
   "a long mixed run": `value ${"a1B2c3D4".repeat(5)} end`,
   "a base64 run": `${"AbCd1234".repeat(4)}+/=`,
+  "an AWS style secret key with slashes": `wJalrXUtnFEMI/${"K7MDENG"}/bPxRfiCYEXAMPLEKEY`,
+  "a slash run with a part mixing letters and digits": "/srv/notes/vault/areas/Ab3dE5fG7h/2017",
 };
 
 test("secret shapes from the client redactor are found", () => {
@@ -45,6 +47,8 @@ test("ordinary text is not a secret", () => {
     "Dates like 2026-10-17 and version 2.0.0-alpha.4",
     "token: $TOKEN or password: true",
     "The tokenizer splits text. Authentication happens at the edge.",
+    "Notes at /srv/notes/vault/areas/Career/2017-10 - Acme/Acme.md",
+    "/srv/notes/vault/areas/Property/26 Main Road/26 Main Road.md",
   ]) {
     assert.equal(findSecret(text), false, text);
     assert.deepEqual(screenExplicit(text), { ok: true });

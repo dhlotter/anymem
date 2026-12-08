@@ -42,6 +42,8 @@ const STRONG_NAME = /password|passwd|secret|credential/i;
 const B64 = /(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{32,}={0,2}/g;
 const LONG = /(?<![A-Za-z0-9])[A-Za-z0-9]{32,}(?![A-Za-z0-9])/g;
 const COMMIT = /commit\s*[:#]?\s*$/i;
+// A folder or word between slashes: all letters or all digits, such as /srv/notes/areas/Vehicles/2021.
+const PATH_PART = /^(?:[A-Za-z]+|\d+)$/;
 
 /** True when the text holds a secret in any of the shapes the client redactor knows. */
 export function findSecret(text) {
@@ -54,7 +56,10 @@ export function findSecret(text) {
   }
   for (const m of text.matchAll(B64)) {
     const s = m[0];
-    if ((s.includes("+") || s.includes("/")) && /[A-Z]/.test(s) && /[a-z]/.test(s) && /\d/.test(s)) return true;
+    if (!((s.includes("+") || s.includes("/")) && /[A-Z]/.test(s) && /[a-z]/.test(s) && /\d/.test(s))) continue;
+    // ponytail: a path whose parts are plain words or numbers. A part that mixes letters and digits still counts as a token.
+    if (s.split("/").every((part) => !part || PATH_PART.test(part))) continue;
+    return true;
   }
   for (const m of text.matchAll(LONG)) {
     const s = m[0];

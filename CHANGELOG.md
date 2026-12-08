@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-1. **File paths pass the secret filter.** A path such as `/srv/notes/areas/Vehicles/2021 Some Car/car.md` was refused as a token, because its first 32 characters mix upper case, lower case and digits. The filter now keeps a slash run whose parts are each all letters or all digits. A part that mixes letters and digits still counts as a token, so an AWS style secret key is still caught. Seen when a `notes_at` path held a year.
+1. **File paths pass the secret filter.** A path such as `/srv/notes/areas/Vehicles/2021 Some Car/car.md` was refused as a token, because its first 32 characters mix upper case, lower case and digits. The client redactor and the Worker's write screen now keep a slash run whose parts are each all letters or all digits. A part that mixes letters and digits still counts as a token, so an AWS style secret key is still caught. Seen when a `notes_at` path held a year.
 
 ## [2.4.0] 2026-12-07
 
