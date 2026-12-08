@@ -8,6 +8,7 @@ to run, never the agent's."""
 from __future__ import annotations
 
 import re
+import shlex
 import sys
 from pathlib import Path
 from urllib.parse import urlencode
@@ -226,11 +227,13 @@ def _unlinked(ns) -> int:
     if not ns.count:
         for m in page.get("memories") or []:
             desc = _one_line(m.get("description") or "")
-            print(f"{_one_line(m.get('id'))}  {_one_line(m.get('name') or '(unnamed)')}  {desc[:160]}{_tags(m.get('tags'))}")
+            print(f"{skill.clean(m.get('id'))}  {_one_line(m.get('name') or '(unnamed)')}  {desc[:160]}{_tags(m.get('tags'))}")
         skill.note_ids([m.get("id") for m in page.get("memories") or [] if m.get("id")])
-    print(f"{int(page.get('count') or 0)} memories have no subject{after}.")
+    # Only the first page carries the counts, a later one says null.
+    if page.get("count") is not None:
+        print(f"{int(page['count'])} memories have no subject{after}.")
     if page.get("next_cursor") and not ns.count:
-        print(f"next page: --cursor '{page['next_cursor']}'")
+        print(f"next page: --cursor {shlex.quote(skill.clean(page['next_cursor']))}")
     return 0
 
 

@@ -101,10 +101,13 @@ async function assignPage({ env, url, now, memoryIds }, apply, counters) {
   return json({ ok: true, days, limit, ...(before === undefined ? {} : { before }), memories, next_cursor: results.length > limit ? `${last.created_at}:${last.id}` : null });
 }
 
-// A memory with no about link to a subject in use. A link to a proposed or retired subject does not count, and a subject card is never one.
+// A memory with no about link to a subject in use. A link to a proposed or retired shared subject, or to one whose card is in the trash,
+// does not count, and a subject card is never one. A link to a private subject counts whatever its status, as in clustering's CANDIDATES:
+// retiring keeps it private, and offering its member to a shared subject would show the memory to devices kept from private subjects.
 const UNLINKED = `${LIVE} AND origin IN (${ORIGINS.map(() => "?").join(", ")})
   AND NOT EXISTS (SELECT 1 FROM subjects c WHERE c.id = m.id)
-  AND NOT EXISTS (SELECT 1 FROM links l JOIN subjects s ON s.id = l.target_id WHERE l.source_id = m.id AND l.link_type = 'about' AND s.status IN ('active', 'stale'))`;
+  AND NOT EXISTS (SELECT 1 FROM links l JOIN subjects s ON s.id = l.target_id JOIN memories card ON card.id = s.id
+    WHERE l.source_id = m.id AND l.link_type = 'about' AND (s.scope = 'private' OR (s.status IN ('active', 'stale') AND card.deleted_at IS NULL)))`;
 export const UNLINKED_PAGE = 200;
 
 /**
@@ -112,33 +115,41 @@ export const UNLINKED_PAGE = 200;
  * imported memories with no subject in use, newest first, as name, description, tags and project. Admin only, because whether a memory
  * has a subject would tell a device that cannot see private subjects which memories have a private one.
  * Reply: {ok, days, limit, memories: [{id, name, description, project, tags, created_at}], next_cursor, count, since_group: {at, count}}.
- * count is every unlinked memory in the window. since_group counts those saved after the newest about link a person made to a subject in
- * use, which is when the last grouping run ended, or null when a person never made one.
+ * count is every unlinked memory in the window. since_group counts those in the window saved after the newest about link a person made
+ * to a subject in use, which is when the last grouping run ended, or is null when a person never made one. Both counts scan the store, so
+ * only the first page (no cursor) carries them, and later pages say null.
  */
-export async function unlinkedPage({ env, url, now }) {
+export async function unlinkedPage({ env, url, now, memoryIds }) {
   const days = intParam(url, "days", { min: 1, max: 3650, fallback: 3650 });
   const limit = intParam(url, "limit", { min: 1, max: 500, fallback: UNLINKED_PAGE });
   const raw = url.searchParams.get("cursor");
   const cursor = raw ? CURSOR.exec(raw) : null;
   if (raw && !cursor) throw badRequest("cursor is not one this route gave out.");
   const since = now() - days * DAY_MS;
-  const [page, total, last] = await env.DB.batch([
-    env.DB.prepare(
-      `SELECT m.id, m.name, m.description, m.project, m.created_at,
-         (SELECT json_group_array(t.tag) FROM memory_tags t WHERE t.memory_id = m.id) AS tags
-       FROM memories m WHERE ${UNLINKED} AND m.created_at >= ?${cursor ? " AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?))" : ""}
-       ORDER BY m.created_at DESC, m.id DESC LIMIT ?`,
-    ).bind(...ORIGINS, since, ...(cursor ? [Number(cursor[1]), Number(cursor[1]), cursor[2]] : []), limit + 1),
+  const { results: rows } = await env.DB.prepare(
+    `SELECT m.id, m.name, m.description, m.project, m.created_at FROM memories m
+     WHERE ${UNLINKED} AND m.created_at >= ?${cursor ? " AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?))" : ""}
+     ORDER BY m.created_at DESC, m.id DESC LIMIT ?`,
+  ).bind(...ORIGINS, since, ...(cursor ? [Number(cursor[1]), Number(cursor[1]), cursor[2]] : []), limit + 1).all();
+  const page = rows.slice(0, limit);
+  const tags = new Map(page.map((m) => [m.id, []]));
+  if (page.length) {
+    const { results } = await env.DB.prepare(`SELECT memory_id, tag FROM memory_tags WHERE memory_id IN (${page.map(() => "?").join(", ")})`).bind(...page.map((m) => m.id)).all();
+    for (const r of results) tags.get(r.memory_id)?.push(r.tag);
+  }
+  const memories = page.map((m) => ({ id: m.id, name: m.name, description: m.description, project: m.project, tags: tags.get(m.id).sort(), created_at: m.created_at }));
+  memoryIds.push(...memories.map((m) => m.id));
+  const tail = rows.length > limit ? memories.at(-1) : null;
+  const next_cursor = tail ? `${tail.created_at}:${tail.id}` : null;
+  if (cursor) return json({ ok: true, days, limit, memories, next_cursor, count: null, since_group: null });
+  const [total, last] = await env.DB.batch([
     env.DB.prepare(`SELECT COUNT(*) AS n FROM memories m WHERE ${UNLINKED} AND m.created_at >= ?`).bind(...ORIGINS, since),
     env.DB.prepare(
       `SELECT MAX(l.created_at) AS at FROM links l JOIN subjects s ON s.id = l.target_id
        WHERE l.link_type = 'about' AND l.made_by <> 'system' AND s.status IN ('active', 'stale')`,
     ),
   ]);
-  const rows = page.results;
   const at = last.results[0]?.at ?? null;
-  const after = at === null ? null : (await env.DB.prepare(`SELECT COUNT(*) AS n FROM memories m WHERE ${UNLINKED} AND m.created_at > ?`).bind(...ORIGINS, at).first()).n;
-  const memories = rows.slice(0, limit).map((m) => ({ id: m.id, name: m.name, description: m.description, project: m.project, tags: JSON.parse(m.tags ?? "[]").sort(), created_at: m.created_at }));
-  const tail = rows.length > limit ? memories.at(-1) : null;
-  return json({ ok: true, days, limit, memories, next_cursor: tail ? `${tail.created_at}:${tail.id}` : null, count: total.results[0].n, since_group: at === null ? null : { at, count: after } });
+  const after = at === null ? null : (await env.DB.prepare(`SELECT COUNT(*) AS n FROM memories m WHERE ${UNLINKED} AND m.created_at > ? AND m.created_at >= ?`).bind(...ORIGINS, at, since).first()).n;
+  return json({ ok: true, days, limit, memories, next_cursor, count: total.results[0].n, since_group: at === null ? null : { at, count: after } });
 }

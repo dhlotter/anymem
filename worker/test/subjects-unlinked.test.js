@@ -75,3 +75,55 @@ test("since_group counts what came after the newest subject link a person made",
   assert.equal(res.json.since_group.count, 1);
   assert.equal(res.json.count, 2);
 });
+
+test("a member of a retired private subject is not offered, and a subject whose card is in the trash is not in use", async () => {
+  const app = await createApp();
+  const secret = await addSubject(app, { slug: "secret", scope: "private", status: "retired" });
+  const hidden = await mem(app, "private-thing", { ageDays: 1 });
+  await about(app, hidden, secret);
+  const trashed = await addSubject(app, { slug: "trashed" });
+  await app.env.DB.prepare("UPDATE memories SET deleted_at = ? WHERE id = ?").bind(app.clock.t, trashed).run();
+  const orphan = await mem(app, "on-a-trashed-subject", { ageDays: 2 });
+  await app.env.DB.prepare("INSERT INTO links (source_id, target_id, link_type, made_by, created_at) VALUES (?, ?, 'about', 'user', ?)").bind(orphan, trashed, app.clock.t).run();
+  const card = await mem(app, "a-card-written-by-capture", { ageDays: 3 });
+  await app.env.DB.prepare("INSERT INTO subjects (id, slug, kind, status, scope, fields, aliases, created_at, updated_at) VALUES (?, 'carded', 'topic', 'active', 'shared', '{}', '[]', ?, ?)")
+    .bind(card, app.clock.t, app.clock.t).run();
+  const res = await app.call(PATH);
+  assert.deepEqual(res.json.memories.map((m) => m.id), [orphan]);
+  assert.equal(res.json.count, 1);
+});
+
+test("since_group ignores system links and links to retired subjects, and stays inside the days window", async () => {
+  const app = await createApp();
+  const t0 = app.clock.t;
+  const pip = await addSubject(app, { slug: "pip", kind: "pet", name: "Pip" });
+  const old = await addSubject(app, { slug: "old", status: "retired" });
+  const grouped = await mem(app, "pip-walks", { ageDays: 30 });
+  app.clock.t = t0 - 20 * DAY;
+  await about(app, grouped, pip);
+  app.clock.t = t0;
+  for (let i = 0; i < 3; i++) await mem(app, `later-${i}`, { ageDays: 10 + i });
+  await mem(app, "this-week", { ageDays: 1 });
+  app.clock.t = t0 - 5 * DAY;
+  const sys = await mem(app, "system-linked");
+  await app.env.DB.prepare("INSERT INTO links (source_id, target_id, link_type, made_by, created_at) VALUES (?, ?, 'about', 'system', ?)").bind(sys, pip, app.clock.t).run();
+  const onOld = await mem(app, "on-retired");
+  await about(app, onOld, old);
+  app.clock.t = t0;
+  const all = await app.call(PATH);
+  assert.equal(all.json.since_group.at, t0 - 20 * DAY, "the newest person link to a subject in use");
+  assert.deepEqual([all.json.count, all.json.since_group.count], [5, 5]);
+  const week = await app.call(`${PATH}?days=7`);
+  assert.deepEqual([week.json.count, week.json.since_group.count], [2, 2], "the count since the run stays inside the window");
+});
+
+test("two memories saved at the same moment page across the cursor, and only the first page carries the counts", async () => {
+  const app = await createApp();
+  const a = await mem(app, "same-moment-a");
+  const b = await mem(app, "same-moment-b");
+  const first = await app.call(`${PATH}?limit=1`);
+  const second = await app.call(`${PATH}?limit=1&cursor=${encodeURIComponent(first.json.next_cursor)}`);
+  assert.deepEqual([...first.json.memories, ...second.json.memories].map((m) => m.id).sort(), [a, b].sort());
+  assert.equal(first.json.count, 2);
+  assert.deepEqual([second.json.count, second.json.since_group, second.json.next_cursor], [null, null, null]);
+});
