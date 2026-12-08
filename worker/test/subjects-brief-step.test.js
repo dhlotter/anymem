@@ -569,13 +569,14 @@ test("a person, a pet and an asset are never retired for having few members, a p
   for (const s of faded) assert.equal((await subjectRow(app, s.card)).status, "retired");
 });
 
-test("with SUBJECTS_PROPOSE off a small old subject is not retired, because the person made it", async () => {
+test("with SUBJECTS_PROPOSE off a small old subject is not retired, and the step says retiring is off", async () => {
   const { SUBJECTS_PROPOSE, ...off } = ON;
   const app = await world(off);
   const s = await subject(app, "old-project", ["One memory."], { kind: "project" });
   app.clock.t += 61 * DAY;
   model(app);
-  assert.equal((await run(app)).out.retired, 0);
+  const { out } = await run(app);
+  assert.deepEqual([out.retired, out.retire], [0, "off"]);
   assert.equal((await subjectRow(app, s.card)).status, "active");
 });
 

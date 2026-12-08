@@ -251,7 +251,7 @@ test("a proposal costs a handful of subrequests, however much evidence it has", 
 // ---------------------------------------------------------------- flags and the hint on /capture
 
 test("with either flag off a hint creates nothing and the memory is saved as usual", async () => {
-  for (const env of [{}, { SUBJECTS: "on" }, { SUBJECTS_AUTO: "on", SUBJECTS_HINT_MENTIONS: "1" }, { SUBJECTS: "on", SUBJECTS_AUTO: "off" }]) {
+  for (const env of [{}, { SUBJECTS: "on" }, { SUBJECTS_AUTO: "on", SUBJECTS_HINT_MENTIONS: "1" }, { SUBJECTS: "on", SUBJECTS_AUTO: "off" }, { SUBJECTS: "on", SUBJECTS_AUTO: "on", SUBJECTS_HINT_MENTIONS: "1" }]) {
     const app = await createApp({ env });
     const res = await put(app, PIP, { subject: PIP_HINT });
     assert.equal(res.status, 200, JSON.stringify(env));

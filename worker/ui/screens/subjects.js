@@ -23,7 +23,7 @@ const ariaSortOf = (key, f) => ariaSort((f.sort || "updated") === key ? (key ===
 export const headRow = (f = {}) => html`<tr>
   <th scope="col" class="th" ${ariaSortOf("name", f)}><span class="th__row">${sorter("name", "Subject")}${typed("q", "Name or alias", "q", f.q)}</span></th>
   <th scope="col" class="th"><span class="th__row">Kind${choice("kind", "Kind", "kind", KINDS, f.kind)}</span></th>
-  <th scope="col" class="th"><span class="th__row">Status${choice("status", "Status", "status", STATUS_CHOICES, f.status, "In use")}</span></th>
+  <th scope="col" class="th"><span class="th__row">Status${choice("status", "Status", "status", STATUS_CHOICES, f.status, "Not retired")}</span></th>
   <th scope="col" class="th"><span class="th__row">Scope${choice("scope", "Scope", "scope", ["shared", "private"], f.scope)}</span></th>
   <th scope="col" class="th num" ${ariaSortOf("members", f)}>${sorter("members", "Members")}</th>
   <th scope="col" class="th num" ${ariaSortOf("updated", f)}>${sorter("updated", "Changed")}</th></tr>`;
@@ -40,13 +40,15 @@ export const tableRow = (s, now, active, filters) => html`<tr class="${active ? 
   <td>${s.kind}</td><td>${statusMark(s.status)}</td><td>${s.scope === "private" ? badge("private", "warn") : html`<span class="muted">shared</span>`}</td>
   <td class="num">${s.member_count}</td><td class="num nowrap" title="${formatTime(s.updated_at)}">${ago(s.updated_at, now)}</td></tr>`;
 
-/** The whole table. The headers stay when nothing matches, because they hold the filters that would let you loosen them. */
-export function listView(subjects, now, activeSlug, filters = {}) {
+/** The whole table. The headers stay when nothing matches, because they hold the filters that would let you loosen them. hidden counts the retired subjects left out. */
+export function listView(subjects, now, activeSlug, filters = {}, hidden = 0) {
   const filtered = activeFilters({ ...filters, sort: "" }) > 0;
   return html`${appliedView(filters, activeSlug)}<form data-form="filter" aria-label="Filter and sort the list"><input type="hidden" name="sort" value="${filters.sort ?? ""}"><div class="scroll" tabindex="0" role="region" aria-label="Subjects"><table class="data data--grid is-clickable"><caption class="sr">Subjects. The funnel in a column header filters it, and Subject, Members and Changed sort.</caption>
     <thead>${headRow(filters)}</thead>
     <tbody>${subjects.length ? subjects.map((s) => tableRow(s, now, s.slug === activeSlug, filters)) : html`<tr><td colspan="6">${filtered
       ? emptyState("No subjects match", "Loosen a filter, or clear them all to see everything.", html`<a class="btn" href="${hashFor("subjects")}">Clear the filters</a>`)
+      : hidden
+      ? emptyState("All your subjects are retired", "Pick all under Status to see them.", html`<button type="button" class="btn btn--primary" data-action="subject-new">New subject</button>`)
       : emptyState("No subjects yet", "A subject is a thing memories are about, such as a pet, a car or a project. It has a short brief you write.", html`<button type="button" class="btn btn--primary" data-action="subject-new">New subject</button>`)}</td></tr>`}</tbody></table></div><button type="submit" class="sr">Apply the filters</button></form>`;
 }
 
@@ -74,7 +76,7 @@ export function mount(root, ctx, memoryId, params) {
 
   const drawRows = () => {
     const keep = refocus.replace(/^pop-/, "") || null; // the funnel you used keeps focus through the redraws, load() lets go of it
-    rows.innerHTML = String(listView(state.items, ctx.now(), state.subject, state.filters));
+    rows.innerHTML = String(listView(state.items, ctx.now(), state.subject, state.filters, state.hidden));
     if (keep) rows.querySelector(`[popovertarget="pop-${CSS.escape(keep)}"]`)?.focus({ preventScroll: true });
     const hid = state.hidden ? ` ${count(state.hidden, "retired subject")} hidden, pick all under Status to see them.` : "";
     root.querySelector("[data-count]").textContent = (state.items.length ? `${count(state.items.length, "subject")} shown.` : "Nothing to show.") + hid;

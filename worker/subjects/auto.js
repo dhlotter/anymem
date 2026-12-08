@@ -1,6 +1,7 @@
-// The switch for everything the system does to subjects on its own. Both flags must be on, so a Worker that has subjects
-// off does nothing here whatever SUBJECTS_AUTO says. Writing briefs has a third switch, SUBJECTS_BRIEFS: a brief is a model's reading
-// of free text, so it is less certain than a link and the person turns it on separately.
+// The switches for what the system does to subjects on its own. SUBJECTS and SUBJECTS_AUTO must both be on for anything, so a Worker
+// that has subjects off does nothing here whatever SUBJECTS_AUTO says. Making subjects (proposals, clustering, auto accept, retiring) has
+// its own switch, SUBJECTS_PROPOSE, off by default, so the person makes subjects and the system only links to them. Writing briefs has
+// another, SUBJECTS_BRIEFS: a brief is a model's reading of free text, so it is less certain than a link and the person turns it on separately.
 
 /** True when the system may link memories to subjects by itself, and build briefs with SUBJECTS_BRIEFS. @param {{SUBJECTS?: string, SUBJECTS_AUTO?: string}} env */
 export const autoOn = (env) => env?.SUBJECTS_AUTO === "on" && env?.SUBJECTS === "on";
@@ -15,7 +16,7 @@ export const proposeOn = (env) => autoOn(env) && env?.SUBJECTS_PROPOSE === "on";
 /**
  * True when a named thing the extractor hinted at (a person, pet, asset, product or project) becomes an active subject by itself once
  * enough memories name it, with no click. A topic or an area, and every group the nightly clustering finds, still waits for one.
- * @param {{SUBJECTS?: string, SUBJECTS_AUTO?: string, SUBJECTS_AUTO_ACCEPT?: string}} env
+ * @param {{SUBJECTS?: string, SUBJECTS_AUTO?: string, SUBJECTS_PROPOSE?: string, SUBJECTS_AUTO_ACCEPT?: string}} env
  */
 export const autoAcceptOn = (env) => proposeOn(env) && env?.SUBJECTS_AUTO_ACCEPT === "on";
 

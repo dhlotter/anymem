@@ -183,10 +183,12 @@ const byTurn = (a, b) => {
 };
 
 /**
- * @returns {Promise<{skipped?: string, refused?: string, candidates: number, built: number, stale: number, failed: number, conflicts: number, retired: number, cleared: number, pinned: number, remaining: number}>}
+ * @returns {Promise<{skipped?: string, refused?: string, retire?: string, candidates: number, built: number, stale: number, failed: number, conflicts: number, retired: number, cleared: number, pinned: number, remaining: number}>}
  */
 export async function briefsStep(env, { now, budget }) {
   const out = { candidates: 0, built: 0, stale: 0, failed: 0, conflicts: 0, retired: 0, cleared: 0, pinned: 0, remaining: 0 };
+  // Retiring is part of making subjects, so a run with proposals off says so instead of a retired count that looks like nothing was old enough.
+  if (!proposeOn(env)) out.retire = "off";
   // The nightly clear step ("clear", the first step of the run) has done this already, so here it is one read that finds nothing. It stays
   // for a run that picks only this step, and for a card that lost its brief's right to stay during the run. It does not depend on a switch:
   // the routes blank a brief the moment its text must go, and this catches what they could not. Pinned and retired subjects are cleared too.
@@ -241,7 +243,7 @@ export async function briefsStep(env, { now, budget }) {
     const members = newest.get(row.id) ?? [];
     const hash = await hashOf(row, members);
     // The 60 days run from the last status change (accepting a proposal sets updated_at), not from when the subject was first made.
-    // Only while the system makes subjects: one the person made stays until the person retires it.
+    // Only while SUBJECTS_PROPOSE is on. With it off nothing is retired by the system, whoever made the subject.
     if (proposeOn(env) && RETIRABLE_KINDS.has(row.kind) && (live.get(row.id) ?? 0) < RETIRE_BELOW && now() - Math.max(row.created_at, row.updated_at) > RETIRE_AFTER_MS) {
       if (out.retired < MAX_RETIRES && has(RETIRE_COST + BUILD_COST)) {
         const started = now();
