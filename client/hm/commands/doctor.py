@@ -349,10 +349,10 @@ def _auto_text(s: config.Settings) -> str:
         return ", auto set but SUBJECTS is off, so it does nothing"
     # Writing briefs has its own third switch. An older Worker does not report it, and then the line says nothing about briefs.
     briefs = stats.get("subjects_briefs")
-    # Accepting named things without a click is a fourth switch, named only when it is on.
-    accept = ", accepts named things" if stats.get("subjects_auto_accept") is True else ""
     # Whether the system makes subjects too (SUBJECTS_PROPOSE), or only links to the ones the person made. An older Worker does not say.
     propose = stats.get("subjects_propose")
+    # Accepting named things without a click is a fourth switch, named only when it works: it needs proposals on.
+    accept = ", accepts named things" if stats.get("subjects_auto_accept") is True and propose is not False else ""
     proposals = ", proposals on" if propose is True else ", proposals off" if propose is False else ""
     return ", auto on" + proposals + accept + (", briefs on" if briefs is True else ", briefs off" if briefs is False else "")
 
@@ -375,8 +375,12 @@ def _subjects_check(s: config.Settings) -> Optional[Check]:
 
 def _grouping_check(s: config.Settings) -> Optional[Check]:
     """How many memories have no subject, counted from the last grouping run (the newest subject link a person made). Informational, a
-    grouping run is the person's call. None, so no line, when the Worker has no such route (older) or the token is not the admin one."""
+    grouping run is the person's call. None, so no line, when SUBJECTS is off (recall offers no card, so grouping would do nothing), the
+    Worker has no such route (older) or the token is not the admin one."""
     try:
+        stats = api.request("GET", "/stats", timeout=TIMEOUT, settings=s)
+        if not isinstance(stats, dict) or stats.get("subjects_on") is not True:
+            return None
         reply = api.request("GET", "/admin/subjects/unlinked?limit=1", timeout=TIMEOUT, settings=s)
     except (api.ApiError, api.NetworkError):
         return None

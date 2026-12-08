@@ -463,16 +463,22 @@ check("subjects: proposals off is said", status(checks, "subjects").detail == "0
 w = FakeWorker(subjects={"ok": True, "subjects": []}, stats=dict(STATS_OFF, subjects_on=True, subjects_auto=True, subjects_propose=True, subjects_auto_accept=True))
 checks, rc, out = scenario("subjects proposals on", w)
 check("subjects: proposals on is said before auto accept", status(checks, "subjects").detail == "0 active, 0 proposed, 0 stale, 0 private, auto on, proposals on, accepts named things")
-w = FakeWorker(subjects={"ok": True, "subjects": []}, unlinked={"ok": True, "count": 140, "since_group": {"at": 5, "count": 30}, "memories": []})
+w = FakeWorker(subjects={"ok": True, "subjects": []}, stats=dict(STATS_OFF, subjects_on=True, subjects_auto=True, subjects_propose=False, subjects_auto_accept=True))
+checks, rc, out = scenario("subjects auto accept set, proposals off", w)
+check("subjects: auto accept is not claimed while proposals are off", status(checks, "subjects").detail == "0 active, 0 proposed, 0 stale, 0 private, auto on, proposals off")
+w = FakeWorker(subjects={"ok": True, "subjects": []}, stats=dict(STATS_OFF, subjects_on=False), unlinked={"ok": True, "count": 140, "since_group": None, "memories": []})
+checks, rc, out = scenario("grouping with SUBJECTS off", w)
+check("grouping: no line while SUBJECTS is off, and the route is not asked", not any(c.name == "grouping" for c in checks) and not any(c[1].startswith("/admin/subjects/unlinked") for c in w.calls))
+w = FakeWorker(subjects={"ok": True, "subjects": []}, stats=dict(STATS_OFF, subjects_on=True), unlinked={"ok": True, "count": 140, "since_group": {"at": 5, "count": 30}, "memories": []})
 checks, rc, out = scenario("grouping", w)
 check("grouping: the unlinked count and the count since the last run, as info", status(checks, "grouping").status == "info"
       and status(checks, "grouping").detail.startswith("140 memories have no subject, 30 of them since your last grouping run.") and rc == 0
       and ("GET", "/admin/subjects/unlinked?limit=1", None) in w.calls)
-w = FakeWorker(subjects={"ok": True, "subjects": []}, unlinked={"ok": True, "count": 12, "since_group": None, "memories": []})
+w = FakeWorker(subjects={"ok": True, "subjects": []}, stats=dict(STATS_OFF, subjects_on=True), unlinked={"ok": True, "count": 12, "since_group": None, "memories": []})
 checks, rc, out = scenario("grouping never run", w)
 check("grouping: a store never grouped says so", status(checks, "grouping").detail.startswith("12 memories have no subject, and no grouping run yet."))
 for label, answer in (("older Worker", api.ApiError(404, "not found")), ("device token", api.ApiError(403, "admin only")), ("network", api.NetworkError("reset")), ("odd shape", {"ok": True})):
-    w = FakeWorker(unlinked=answer)
+    w = FakeWorker(stats=dict(STATS_OFF, subjects_on=True), unlinked=answer)
     checks, rc, out = scenario("grouping " + label, w)
     check("grouping (%s): no line at all, exit 0" % label, not any(c.name == "grouping" for c in checks) and rc == 0)
 for label, answer in (("stats error", api.ApiError(500, "boom")), ("stats network", api.NetworkError("reset")), ("stats odd shape", ["not", "a", "dict"]), ("flag not a boolean", dict(STATS_OFF, subjects_auto="on"))):
