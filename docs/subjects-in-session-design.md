@@ -1,6 +1,6 @@
 # Subjects made in session
 
-Status: design, not built. Written 2026-12-08, after the first day of 2.4.0 live.
+Status: approved 2026-12-08, built on branch `subjects-in-session`, not released. Written the same day, after the first day of 2.4.0 live.
 
 ## The problem
 
@@ -75,7 +75,11 @@ One release, after the 2.4.0 soak, together with the held redactor fix.
 3. Doctor: the subjects line says `proposals off` or `proposals on`.
 4. Live, after deploy: the doctor shows `proposals off`, the next nightly run proposes nothing, and a first grouping run with you folds play into messagemirror and fills the subjects you choose.
 
-## Open questions
+## Decided
 
-1. **Should the doctor nudge?** For example "140 memories have no subject since the last grouping run". The proposal is yes, as an info line only. No hook prompts you.
-2. **Briefs in session too?** The same reasoning, the thinking in your own model, applies to briefs. Left for later.
+1. **The doctor nudges.** An info line such as "140 memories have no subject since your last grouping run", where the last run is the newest subject link a person made. No hook prompts you. Approved 2026-12-08.
+2. **Retiring runs only while proposals are on.** With `SUBJECTS_PROPOSE` off the nightly step retires nothing, so the subjects you made stay until you retire them. Approved 2026-12-08.
+
+## Open
+
+1. **Briefs in session too?** The same reasoning, the thinking in your own model, applies to briefs. Left for later.

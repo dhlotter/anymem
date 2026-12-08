@@ -103,6 +103,9 @@ subject.py scope SLUG shared|private
 subject.py retire SLUG
 subject.py accept SLUG
 subject.py dismiss SLUG
+subject.py unlinked [--days N] [--limit N] [--cursor CURSOR] [--count]
+subject.py link SLUG ID...
+subject.py fold FROM INTO
 ```
 
 A subject is a thing memories are about. Its card is an ordinary memory that holds a short brief, plus a row with a kind, a status, a scope, fields and aliases. The Worker writes the card, so there is no script that writes one by hand. A memory is a member of a subject when a link of type `about` runs from the memory to the card (`link.py MEMORY CARD_ID about`). The kinds are `person`, `pet`, `asset`, `product`, `project`, `area` and `topic`.
@@ -119,8 +122,11 @@ A subject is a thing memories are about. Its card is an ordinary memory that hol
 | `retire SLUG` | Marks the subject retired. Nothing is deleted |
 | `accept SLUG` | The person's click on a proposed subject. It becomes active, its card memory becomes active, and recall can offer it. It prints `accepted SLUG`. Any other status is refused by the Worker, 409 `not_proposed` |
 | `dismiss SLUG` | The person's click that turns a proposed subject down. It is retired, nothing is deleted, and the slug stays taken so the same proposal does not come back. It prints `dismissed SLUG` |
+| `unlinked` | Live memories with no subject, newest first, one line each with the id, the name, the start of the description and the tags you gave it. Then how many there are, how many came since your last grouping run, and the cursor for the next page. `--days` keeps the last N days, `--limit` sets the page size (default 200, at most 500), and `--count` prints only the counts. Admin token only |
+| `link SLUG ID...` | Links each memory to the subject as a person's link and prints how many it linked and how many already were. A memory it cannot link is named and the rest still go through, and the exit code is then 1 |
+| `fold FROM INTO` | Links every member of FROM to INTO, adds FROM's aliases to INTO, and retires FROM. FROM's name is not made an alias, add it with `alias` when it is specific enough. Refuses two subjects of different scope, and a FROM with more than 200 members. When a member does not move, FROM is not retired, and running fold again finishes it |
 
-The system can propose a subject on its own when `SUBJECTS_AUTO` is on (write briefs when `SUBJECTS_BRIEFS` is on too, and accept a named person, pet, asset, product or project with no click when `SUBJECTS_AUTO_ACCEPT` is on too), and `list --status proposed` shows what waits. `accept` and `dismiss` are for the person to run in their own terminal, never for an agent. See [subjects](subjects.md). Only the admin token and a browser login may write a card, so with a device token every change except reading is refused by the Worker with one plain line (exit 1). `list` and `show` work with a device token, and leave out a private subject the device may not see. See [recall](recall.md) for how a card reaches a prompt.
+The system can propose a subject on its own when `SUBJECTS_AUTO` and `SUBJECTS_PROPOSE` are on (write briefs when `SUBJECTS_BRIEFS` is on too, and accept a named person, pet, asset, product or project with no click when `SUBJECTS_AUTO_ACCEPT` is on too), and `list --status proposed` shows what waits. `accept` and `dismiss` are for the person to run in their own terminal, never for an agent. See [subjects](subjects.md). Only the admin token and a browser login may write a card, so with a device token every change except reading is refused by the Worker with one plain line (exit 1). `list` and `show` work with a device token, and leave out a private subject the device may not see. See [recall](recall.md) for how a card reaches a prompt.
 
 ### backup.py
 
