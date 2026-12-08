@@ -8,7 +8,7 @@ import { appendPage, auditQuery, listQuery, parseLocalTime, recallQuery, splitTa
 import { arms, closeness, heldBack, hookQuery, injectedHits, injectedText, parseEntry, rareWords, ruleSplit } from "../ui/lib/relevance.js";
 import { findProfile, parseFacts, pendingCurrent, pendingField, pendingValue, personLines, renderFacts, setFact, tagsFor } from "../ui/lib/profile.js";
 import { hashFor, memoryLink, NAV, parseHash } from "../ui/lib/route.js";
-import { fieldLabel, FIELD_KEYS, KINDS, sortSubjects, subjectHref, subjectQuery, subjectsOf, validSlug } from "../ui/lib/subjects.js";
+import { fieldLabel, FIELD_KEYS, inUse, KINDS, sortSubjects, subjectHref, subjectQuery, subjectsOf, validSlug } from "../ui/lib/subjects.js";
 import { FIELD_KEYS as STORE_FIELD_KEYS, KINDS as STORE_KINDS } from "../subjects/store.js";
 import { redoUndo } from "../ui/lib/drawer.js";
 import { ApiError, describeError, isMissingRoute, request } from "../ui/lib/api.js";
@@ -361,6 +361,11 @@ test("the subject helpers: slug rule, field labels, the query, and every kind ha
   for (const kind of KINDS) assert.deepEqual(FIELD_KEYS[kind], STORE_FIELD_KEYS[kind].filter((k) => k !== "brief_pinned"), kind);
   assert.equal(subjectQuery({ kind: "pet", status: "", q: "pip dog", sort: "name" }), "kind=pet&q=pip+dog", "empty filters and the sort are not sent, the page sorts");
   assert.equal(subjectQuery({}), "");
+  assert.equal(subjectQuery({ status: "all" }), "", "all asks the Worker for every status");
+  const list = [{ slug: "a", status: "active" }, { slug: "b", status: "retired" }, { slug: "c", status: "stale" }, { slug: "d", status: "proposed" }];
+  assert.deepEqual(inUse(list, ""), { items: [list[0], list[2], list[3]], hidden: 1 }, "the default hides retired subjects only");
+  assert.deepEqual(inUse(list, "all"), { items: list, hidden: 0 });
+  assert.deepEqual(inUse([list[1]], "retired"), { items: [list[1]], hidden: 0 });
 });
 
 test("sortSubjects: name from A, members and changed from most, a tie keeps the Worker's order", () => {

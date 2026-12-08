@@ -10,7 +10,7 @@ import { ariaSort, appliedChips, choice, placeMenus, sorter, typed } from "../li
 import { html } from "../lib/html.js";
 import { hashFor } from "../lib/route.js";
 import { mountSubjectDrawer, statusMark } from "../lib/subject-drawer.js";
-import { FILTER_KEYS, KINDS, sortSubjects, STATUSES, subjectHref, subjectQuery, validSlug } from "../lib/subjects.js";
+import { FILTER_KEYS, inUse, KINDS, sortSubjects, STATUS_CHOICES, subjectHref, subjectQuery, validSlug } from "../lib/subjects.js";
 
 export const title = "Subjects";
 
@@ -23,7 +23,7 @@ const ariaSortOf = (key, f) => ariaSort((f.sort || "updated") === key ? (key ===
 export const headRow = (f = {}) => html`<tr>
   <th scope="col" class="th" ${ariaSortOf("name", f)}><span class="th__row">${sorter("name", "Subject")}${typed("q", "Name or alias", "q", f.q)}</span></th>
   <th scope="col" class="th"><span class="th__row">Kind${choice("kind", "Kind", "kind", KINDS, f.kind)}</span></th>
-  <th scope="col" class="th"><span class="th__row">Status${choice("status", "Status", "status", STATUSES, f.status)}</span></th>
+  <th scope="col" class="th"><span class="th__row">Status${choice("status", "Status", "status", STATUS_CHOICES, f.status, "In use")}</span></th>
   <th scope="col" class="th"><span class="th__row">Scope${choice("scope", "Scope", "scope", ["shared", "private"], f.scope)}</span></th>
   <th scope="col" class="th num" ${ariaSortOf("members", f)}>${sorter("members", "Members")}</th>
   <th scope="col" class="th num" ${ariaSortOf("updated", f)}>${sorter("updated", "Changed")}</th></tr>`;
@@ -59,7 +59,7 @@ export const newForm = () => html`<form class="stack" data-form="subject-new" ar
   <p class="actions"><button type="submit" class="btn btn--primary">Create subject</button><button type="button" class="btn" data-action="subject-new-cancel">Cancel</button></p></form>`;
 
 export function mount(root, ctx, memoryId, params) {
-  const state = { filters: pick(params), subject: params.subject ?? "", items: [] };
+  const state = { filters: pick(params), subject: params.subject ?? "", items: [], hidden: 0 };
   show(root, html`<header class="head"><div><h1 id="subjects-h" tabindex="-1">Subjects</h1><p class="head__intro"><span data-count role="status">Newest first.</span> <a class="link" data-clear href="#/subjects" hidden>Clear the filters</a></p></div><button type="button" class="btn btn--primary" data-action="subject-new">New subject</button></header>
     <div data-new></div><section aria-label="Subject list"><div data-status></div><div data-rows></div></section>`);
   const status = root.querySelector("[data-status]");
@@ -76,7 +76,8 @@ export function mount(root, ctx, memoryId, params) {
     const keep = refocus.replace(/^pop-/, "") || null; // the funnel you used keeps focus through the redraws, load() lets go of it
     rows.innerHTML = String(listView(state.items, ctx.now(), state.subject, state.filters));
     if (keep) rows.querySelector(`[popovertarget="pop-${CSS.escape(keep)}"]`)?.focus({ preventScroll: true });
-    root.querySelector("[data-count]").textContent = state.items.length ? `${count(state.items.length, "subject")} shown.` : "Nothing to show.";
+    const hid = state.hidden ? ` ${count(state.hidden, "retired subject")} hidden, pick all under Status to see them.` : "";
+    root.querySelector("[data-count]").textContent = (state.items.length ? `${count(state.items.length, "subject")} shown.` : "Nothing to show.") + hid;
     root.querySelector("[data-clear]").hidden = !activeFilters({ ...state.filters, sort: "" });
   };
 
@@ -86,7 +87,11 @@ export function mount(root, ctx, memoryId, params) {
     if (mine !== seq || reply === undefined) return void (refocus = "");
     status.replaceChildren();
     if (reply === null) rows.innerHTML = String(missingRoute("Subjects", "GET /subjects"));
-    else ((state.items = sortSubjects(reply.subjects ?? [], state.filters.sort)), drawRows());
+    else {
+      const { items, hidden } = inUse(reply.subjects ?? [], state.filters.status);
+      Object.assign(state, { items: sortSubjects(items, state.filters.sort), hidden });
+      drawRows();
+    }
     refocus = "";
   }
 

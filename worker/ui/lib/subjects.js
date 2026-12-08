@@ -4,6 +4,10 @@ import { hashFor } from "./route.js";
 
 export const KINDS = ["person", "pet", "asset", "product", "project", "area", "topic"];
 export const STATUSES = ["proposed", "active", "stale", "retired"];
+/** The Status filter. Empty, the default, shows the subjects in use and hides retired ones. all shows every status. */
+export const STATUS_CHOICES = [...STATUSES, "all"];
+/** The list the screen shows for a status filter, and how many retired subjects the default hid. */
+export const inUse = (list, status) => (status ? { items: list, hidden: 0 } : { items: list.filter((s) => s.status !== "retired"), hidden: list.filter((s) => s.status === "retired").length });
 export const SCOPES = ["shared", "private"];
 export const FIELD_KEYS = {
   person: ["relationship", "known_as", "work", "contact", "birthday", "notes_at"],
@@ -24,7 +28,7 @@ const LABELS = { url: "URL", notes_at: "Notes live at" };
 export const fieldLabel = (key) => LABELS[key] ?? `${key[0].toUpperCase()}${key.slice(1).replace(/_/g, " ")}`;
 
 /** The query string GET /subjects takes. Sorting is done here, because a person's subjects fit on one page. */
-export const subjectQuery = (f) => new URLSearchParams(["kind", "status", "scope", "q"].filter((k) => f[k]).map((k) => [k, f[k]])).toString();
+export const subjectQuery = (f) => new URLSearchParams(["kind", "status", "scope", "q"].filter((k) => f[k] && !(k === "status" && f[k] === "all")).map((k) => [k, f[k]])).toString();
 
 /** The address of a subject drawer, keeping the filters that are set. */
 export const subjectHref = (slug, filters = {}) => hashFor("subjects", { params: { ...filters, subject: slug } });
