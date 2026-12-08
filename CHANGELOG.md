@@ -28,6 +28,8 @@ Subjects do more of the work: they group by themselves, old memories join them, 
     11. The 3 subject cap counts only links to subjects in use (not a dismissed or waiting proposal), and when a memory turns private its private links and the shared links a person made (the system's shared links go). So a memory at three system links still gets the private subject its new text names, and one with three shared links a person made keeps them and gets no fourth.
     12. A proposal taken back after a full queue keeps its card when another request accepted it a moment before.
     13. `migrate_v1_to_v2.py load` sends subjects, link rejections and the schema version, so a restore keeps private subjects. Before the first page it reads `GET /health` and stops when the Worker's schema is older than the backup's, which also catches a 2.3 Worker that would not check.
+    14. The backfill cursor parses back every memory id the store accepts, so an imported id with a dot, colon or space no longer stops the walk, and the resume hint prints the cursor as one shell word.
+    15. A name or brief edit of a card whose other tags fill all 50 places says the kind tag does not fit, instead of a bare tag limit error.
 
 ## [2.3.1] 2026-11-21
 

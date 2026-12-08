@@ -57,7 +57,9 @@ export async function run({ url, headers, days = 7, apply = false, cursor: from 
   const wouldLink = [];
   let cursor = from;
   let pages = 0;
-  const resume = () => `Resume with${apply ? " --apply" : ""} --days ${days} --before ${start}${cursor ? ` --cursor ${cursor}` : ""}`;
+  // A cursor holds a memory id, which may hold a space or a quote, so it is printed as one shell word.
+  const quoted = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
+  const resume = () => `Resume with${apply ? " --apply" : ""} --days ${days} --before ${start}${cursor ? ` --cursor ${quoted(cursor)}` : ""}`;
   do {
     let r;
     try {

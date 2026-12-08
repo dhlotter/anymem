@@ -251,8 +251,6 @@ export function createSubjectStore(db, now = Date.now) {
       // The kind is in the card's description and its subject-kind tag, so every new version of the card writes both with the row's
       // kind, and a name or brief edit after an undo cannot leave the tag behind. Its other tags stay.
       const others = cardTags.filter((t) => !t.startsWith("subject-kind:"));
-      // The kind tag needs a place. A card whose other tags fill every place lost its kind tag by hand, and the edit says so.
-      if (maybeCard && others.length >= MAX_TAGS && !cardTags.includes(`subject-kind:${kind}`)) throw badRequest(`This card has ${others.length} other tags, so its subject-kind tag does not fit. Remove one and retry.`, "bad_tag");
       const tags = [...others, `subject-kind:${kind}`];
       set.updated_at = at;
       const columns = Object.keys(set);
@@ -270,8 +268,11 @@ export function createSubjectStore(db, now = Date.now) {
       if (f.scope === "shared" && cur.scope === "private") first.push(db.prepare(SHED_ON_SHARE_SQL).bind(id, id));
       // The card and the subject row are written in one batch, so a kind change can never leave the card and the row disagreeing.
       // The card write carries the revision that was read, so a clear (a forget, a move to private) between the read and this write is never undone.
+      const writesCard = f.name !== undefined || f.brief !== undefined || revived || recard;
+      // The kind tag needs a place. A card whose other tags fill every place lost its kind tag by hand, and the edit says so. Hashtags a new brief adds are counted later, by parseMemory.
+      if (writesCard && others.length >= MAX_TAGS && !cardTags.includes(`subject-kind:${kind}`)) throw badRequest(`This card has ${others.length} other tags, so its subject-kind tag does not fit. Remove one and retry.`, "bad_tag");
       try {
-        if (f.name !== undefined || f.brief !== undefined || revived || recard) await memories.update({ id, content: cardContent({ slug: cur.slug, kind, name, brief }), tags, ifUpdatedAt: cur.card_updated_at, extra: [...own, ...first, save] });
+        if (writesCard) await memories.update({ id, content: cardContent({ slug: cur.slug, kind, name, brief }), tags, ifUpdatedAt: cur.card_updated_at, extra: [...own, ...first, save] });
         else if (first.length) await db.batch([...first, save]);
         else await save.run();
       } catch (err) {

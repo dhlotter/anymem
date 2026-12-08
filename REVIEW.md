@@ -7,22 +7,27 @@ speculative ones, and rate each one by what it does to the owner's data and priv
 
 1. **One owner per install.** The Worker is a memory store that one person deploys on their own Cloudflare account. There are no
    tenants. The principals are the admin token and a browser login (both the owner), and device tokens (the owner's machines and
-   agents). A device token may be kept from private subjects (`allow_private` false), and that is the one boundary inside an install.
+   agents). Inside an install there are two boundaries. A device token may be kept from private subjects (`allow_private` false), and no device
+   token may use the admin routes, the admin only origins or the reserved capsule and canonical tags.
 2. **The privacy rule.** A memory linked to a private subject is hidden from a closed device unless it also has a link to a shared
-   subject. Every path that writes a link, a subject card, a subject's scope or a memory's tags must keep that rule.
+   subject in use. A link to a proposal (waiting, or dismissed with its card still pending) does not count, and a proposal's card is
+   itself hidden from a closed device (`subjects/private.js`). Every path that writes a link, a subject card, a subject's scope or a
+   memory's tags must keep that rule.
 3. **D1 semantics.** A `db.batch` runs as one transaction, all or nothing. An UPDATE's right hand side sees the old row. A guard that
    sets a NOT NULL column to NULL when the row moved on (`CASE WHEN ... THEN ... ELSE NULL END`) is a deliberate compare and set: the
-   batch fails and the caller gets 409 `stale_update`. Functions documented "Never throws" return a reason instead, on purpose.
-4. **CI runs on every PR:** the Worker suite (`node --test`), the client suite on Python 3.9 and 3.13, the package checks and a secret
-   scan. Do not report formatting or style. Do not ask for a test where the changed logic already has one; do flag a test that would
-   still pass with the code it guards removed.
+   batch fails and the caller gets 409 `stale_update`. Functions documented "Never throws" swallow a failure or return a reason on purpose; still flag one whose caller needs to know.
+4. **CI runs on every PR:** the Worker suite (`node --test`), the client suite on Python 3.9 and 3.13, and the package checks, which
+   include a scan of the shipped files for secrets and private names. Gitleaks scans every branch push. Do not report formatting or
+   style. Do not ask for a test where the changed logic already has one; do flag a test that would still pass with the code it
+   guards removed.
 5. **`ponytail:` comments** mark an accepted shortcut and name its ceiling. Flag one only when the change crosses that ceiling.
 
 ## How to rate
 
 **CRITICAL**
 1. A closed device can read a private memory, card or brief, or a device token can make a write it is refused elsewhere.
-2. Data loss or corruption: a memory, version, link or subject row lost or wrong, or a restore that drops what the backup held.
+2. Data loss or corruption: a memory, version, link or subject row lost, or written in a way the code did not intend, or a restore
+   that drops what the backup held. A heuristic link the code meant to make, which a person can reject, is not corruption.
 3. An auth or scope check missing on a route.
 
 **WARNING**

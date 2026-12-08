@@ -236,6 +236,8 @@ test("a card whose other tags fill every place says why a name edit cannot write
   const res = await post(app, "/subject/update", { slug: "fieldnotes", name: "Field Notes" });
   assert.deepEqual([res.status, res.json.code], [400, "bad_tag"]);
   assert.match(res.json.error ?? res.json.message ?? "", /subject-kind tag does not fit/);
+  assert.equal((await post(app, "/subject/update", { slug: "fieldnotes", status: "retired" })).status, 200);
+  assert.equal((await post(app, "/subject/update", { slug: "fieldnotes", status: "active" })).status, 200, "bringing it back writes no card, so the tags do not matter");
 });
 
 test("a fields write between a kind change's read and its batch makes the kind change a stale_update, and the kind stays", async () => {
