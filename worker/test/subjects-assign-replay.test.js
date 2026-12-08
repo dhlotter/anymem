@@ -134,3 +134,18 @@ test("--before is sent as the walk's start on every page", async () => {
   assert.equal(urls.length, 2);
   assert.ok(urls.every((u) => u.searchParams.get("before") === "123"), urls.join("\n"));
 });
+
+test("the start the Worker answers with is sent on every later page", async () => {
+  const urls = [];
+  const fetchFn = async (url) => {
+    urls.push(new URL(url));
+    return Response.json({ ...pages(4)(Number(new URL(url).searchParams.get("cursor") ?? 0)), before: 100 });
+  };
+  await run({ url: "https://worker.test", headers: {}, start: 999, fetchFn, out: () => {} });
+  assert.deepEqual(urls.map((u) => u.searchParams.get("before")), ["999", "100"]);
+});
+
+test("a walk whose first page fails still says how to rerun it with the same start", async () => {
+  const fetchFn = async () => Response.json({ error: "boom" }, { status: 500 });
+  await assert.rejects(run({ url: "https://worker.test", headers: {}, apply: true, start: 777, fetchFn, out: () => {} }), /answered 500 boom\. Resume with --apply --days 7 --before 777$/);
+});

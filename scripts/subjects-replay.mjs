@@ -57,16 +57,19 @@ export async function run({ url, headers, days = 7, apply = false, cursor: from 
   const wouldLink = [];
   let cursor = from;
   let pages = 0;
-  const resume = () => `Resume with${apply ? " --apply" : ""} --days ${days} --before ${start} --cursor ${cursor}`;
+  const resume = () => `Resume with${apply ? " --apply" : ""} --days ${days} --before ${start}${cursor ? ` --cursor ${cursor}` : ""}`;
   do {
     let r;
     try {
       r = await call(fetchFn, base, headers, `${route}?days=${days}&limit=4&before=${start}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, method);
       if (r.status !== 200) throw new Error(`${method} ${route} answered ${r.status} ${r.body?.code ?? r.body?.error ?? ""}`.trim());
     } catch (err) {
-      // The pages before this one are done. Without the cursor a person would start the walk over.
-      throw new Error(cursor ? `${err.message}. ${resume()}` : err.message);
+      // The pages before this one are done. Without the start and the cursor a person would start the walk over, and a first apply page
+      // that failed may still have written, so its rerun needs the same start too.
+      throw new Error(`${err.message}. ${resume()}`);
     }
+    // The Worker says which start it used (never later than its own clock), and the rest of the walk keeps it.
+    if (Number.isSafeInteger(r.body.before) && r.body.before > 0) start = r.body.before;
     for (const m of r.body.memories ?? []) {
       total.seen++;
       if (m.skipped === "error") total.failed++;

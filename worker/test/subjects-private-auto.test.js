@@ -269,3 +269,14 @@ test("a proposal made by the cluster step cannot take a private memory as eviden
   const res = await createProposed(app.env, { name: "Ear care", kind: "topic", evidence: [{ id, confidence: 0.7 }], now, step: "cluster" });
   assert.deepEqual(res, { ok: false, reason: "no_evidence" });
 });
+
+test("shared links a person made stay when the memory turns private, so they still fill its three places", async () => {
+  const app = await createApp({ env: ON });
+  const pip = await addSubject(app, { slug: "pip", kind: "pet", name: "Pip", scope: "private" });
+  await app.env.DB.prepare("UPDATE subjects SET aliases = ? WHERE id = ?").bind(JSON.stringify(["Pipkin"]), pip).run();
+  const id = await plain(app, "Notes from the weekend.");
+  const store = createStore(app.env.DB, () => app.clock.t);
+  for (const slug of ["garden", "cottage", "boat"]) await store.link(id, await addSubject(app, { slug, kind: "area", name: slug }), "about", { madeBy: "user" });
+  const found = await assignMemory(app.env, { id, content: "Pipkin went to the vet on Saturday.", name: "vet-visit" });
+  assert.deepEqual(found.links, [], "the shed keeps a person's links, so a fourth subject would break the cap");
+});

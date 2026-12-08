@@ -19,15 +19,15 @@ Subjects do more of the work: they group by themselves, old memories join them, 
     2. A kind change and a field change at the same moment: the second answers 409 `stale_update`, so no subject holds a field its kind lacks.
     3. Setting the kind a subject has rewrites its card when an undo brought back an old kind there.
     4. Creating a subject refuses a `null` for an unknown field too.
-    5. Auto accept leaves a waiting project to a person (nightly clustering makes those too), never accepts a waiting card that is a variant of a subject you use, never counts a superseded memory or a link a person removed, and a proposal that only got past a full queue because it was to be accepted is taken back when it is not.
-    6. Clustering leaves out members of a retired private subject, and drops a generic name or a retired subject's name before it spends a check on it.
+    5. Auto accept leaves a waiting project from nightly clustering to a person (one a hint made carries the tag `subject-source:hint` and may still be accepted), never accepts a waiting card that is a variant of a subject you use, never counts a superseded or pending memory or a link a person removed, and a proposal that only got past a full queue because it was to be accepted is taken back when it is not, by a fresh count of the queue.
+    6. Clustering leaves out members of a retired private subject, and drops a generic name or a retired subject's name before it spends a check on it, judged on the slug the proposer will save (`the-feedback` is `feedback`). Two groups that would save one slug give one proposal.
     7. The model never sees `notes_at`, and the Notes line keeps the spaces of a path.
     8. A section that is not text (an object or a list) drops that line. One that could not be turned into text used to fail the whole brief.
-    9. The backfill rechecks that a subject is still shared as it links, never links a memory to more than 3 subjects in all, and uses the Worker's clock when the caller's runs ahead. A walk that stops after its first page prints `--before START --cursor CURSOR`, whatever the failure.
-    10. A memory edit made with a revision (a subject edit, a brief build) checks that revision again inside its write, so a clear that lands in between is never written over.
-    11. The 3 subject cap counts only links to subjects in use (not a dismissed or waiting proposal), and when a memory turns private only its private links, so a memory never misses the private subject its new text names.
+    9. The backfill rechecks that a subject is still shared as it links, never links a memory to more than 3 subjects in all, and uses the Worker's clock when the caller's runs ahead. Each page returns the start it used and the script sends that on every later page, and the window counts back from the start, so a resumed walk reads the same memories. A walk that stops prints `--before START`, and `--cursor CURSOR` once it has one, whatever the failure.
+    10. Every new version of a subject card writes its `subject-kind:` tag with the row's kind, so a name or brief edit after an undo cannot leave the old tag. A memory edit made with a revision (a subject edit, a brief build) checks that revision again inside its write, so a clear that lands in between is never written over.
+    11. The 3 subject cap counts only links to subjects in use (not a dismissed or waiting proposal), and when a memory turns private its private links and the shared links a person made (the system's shared links go), so a memory never misses the private subject its new text names.
     12. A proposal taken back after a full queue keeps its card when another request accepted it a moment before.
-    13. `migrate_v1_to_v2.py load` sends subjects, link rejections and the schema version, so a restore keeps private subjects and a 2.4.0 or later Worker refuses a newer backup. A 2.3 Worker does not check, so update it first, as `docs/backups.md` says.
+    13. `migrate_v1_to_v2.py load` sends subjects, link rejections and the schema version, so a restore keeps private subjects. Before the first page it reads `GET /health` and stops when the Worker's schema is older than the backup's, which also catches a 2.3 Worker that would not check.
 
 ## [2.3.1] 2026-11-21
 

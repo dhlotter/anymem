@@ -213,6 +213,19 @@ test("after an undo of a kind change, sending the kind the row holds writes the 
   assert.deepEqual([card.description, card.tags], ["product card for Fieldnotes", ["subject", "subject-kind:product", "subject:fieldnotes"]]);
 });
 
+test("after an undo of a kind change, a name edit writes the kind tag along with the card's description", async () => {
+  const app = await createApp();
+  const { id } = await add(app, { slug: "fieldnotes", kind: "project", name: "Fieldnotes" });
+  app.clock.t += 5;
+  assert.equal((await post(app, "/subject/update", { slug: "fieldnotes", kind: "product" })).status, 200);
+  app.clock.t += 5;
+  assert.equal((await post(app, "/undo", { id })).status, 200);
+  app.clock.t += 5;
+  assert.equal((await post(app, "/subject/update", { slug: "fieldnotes", name: "Field Notes" })).status, 200);
+  const card = (await app.call(`/entry?id=${id}`)).json.entry;
+  assert.deepEqual([card.description, card.tags], ["product card for Field Notes", ["subject", "subject-kind:product", "subject:fieldnotes"]]);
+});
+
 test("a fields write between a kind change's read and its batch makes the kind change a stale_update, and the kind stays", async () => {
   const app = await createApp();
   const { id } = await add(app, { slug: "beta", kind: "project", name: "Beta" });

@@ -45,7 +45,7 @@ test("a valid hint makes a proposed subject with a pending card and one about li
   assert.deepEqual([subject.slug, subject.kind, subject.status, subject.scope, subject.fields], ["pip", "pet", "proposed", "shared", "{}"]);
   const card = await cardOf(app, subject.id);
   assert.deepEqual([card.status, card.origin, card.type, card.name, card.description, card.body], ["pending", "system", "project", "pip", "pet card for Pip", PROPOSED_BRIEF]);
-  assert.deepEqual((await rows(app, "SELECT tag FROM memory_tags WHERE memory_id = ? ORDER BY tag", subject.id)).map((r) => r.tag), ["subject", "subject-kind:pet", "subject:pip"]);
+  assert.deepEqual((await rows(app, "SELECT tag FROM memory_tags WHERE memory_id = ? ORDER BY tag", subject.id)).map((r) => r.tag), ["subject", "subject-kind:pet", "subject-source:hint", "subject:pip"]);
   assert.deepEqual(await linksTo(app, subject.id), [{ source_id: memory, link_type: "about", made_by: "system", confidence: 1 }]);
   const listed = (await app.call("/subjects?status=proposed")).json.subjects;
   assert.deepEqual(listed.map((s) => [s.slug, s.status, s.member_count, s.name]), [["pip", "proposed", 1, "Pip"]]);
@@ -811,4 +811,45 @@ test("a memory a person unlinked from a waiting proposal is not linked again whe
   assert.equal((await rows(app, "SELECT COUNT(*) AS n FROM link_rejections WHERE source_id = ? AND target_id = ?", memory, subject.id))[0].n, 1);
   assert.deepEqual(await proposeFromHint(app.env, { memoryId: memory, hint: PIP_HINT, now: clock(app) }), { ok: false, reason: "no_evidence" });
   assert.deepEqual(await linksTo(app, subject.id), []);
+});
+
+test("a pending memory is never evidence for a proposal", async () => {
+  const app = await createApp({ env: DEFAULT_ON });
+  const live = (await put(app, "The Greenhouse Build needs a frame of treated pine.")).json.id;
+  const held = (await put(app, "The Greenhouse Build gets its glass panels in April.")).json.id;
+  await app.env.DB.prepare("UPDATE memories SET status = 'pending' WHERE id = ?").bind(held).run();
+  const made = await createProposed(app.env, { name: "Greenhouse Build", kind: "project", evidence: [{ id: live, confidence: 1 }, { id: held, confidence: 1 }], now: clock(app) });
+  assert.equal(made.linked, 1, JSON.stringify(made));
+  assert.deepEqual((await linksTo(app, made.id)).map((l) => l.source_id), [live]);
+});
+
+test("a waiting project a hint made is accepted by a later hint once auto accept is on", async () => {
+  const app = await createApp({ env: DEFAULT_ON });
+  const hint = { name: "Greenhouse Build", kind: "project" };
+  const ids = [];
+  for (const text of ["The Greenhouse Build needs a frame of treated pine.", "The Greenhouse Build gets its glass panels in April.", "The Greenhouse Build is on hold until the rain stops."]) ids.push((await put(app, text)).json.id);
+  await proposeFromHint(app.env, { memoryId: ids[0], hint, now: clock(app) });
+  assert.deepEqual(await proposeFromHint(app.env, { memoryId: ids[1], hint, now: clock(app) }), { ok: true });
+  assert.deepEqual((await subjectRows(app)).map((r) => [r.slug, r.status]), [["greenhouse-build", "proposed"]]);
+  const res = await proposeFromHint({ ...app.env, SUBJECTS_AUTO_ACCEPT: "on" }, { memoryId: ids[2], hint, now: clock(app) });
+  assert.equal(res.accepted, "greenhouse-build", JSON.stringify(res));
+});
+
+test("a named thing that read a queue with room is still taken back when the queue filled before its accept failed", async () => {
+  const app = await createApp({ env: { ...DEFAULT_ON, SUBJECTS_AUTO_ACCEPT: "on" } });
+  const first = (await put(app, "Pip is my dog, a small brown beagle who hates thunder.", { subject: PIP_HINT })).json.id;
+  const id = (await put(app, "A note for the evidence.")).json.id;
+  for (let i = 0; i < MAX_PROPOSED; i++) assert.equal((await createProposed(app.env, { name: `Topic number ${"abcdefghijklmnopqrstuvwxyz"[i % 26]}${"abcdefghijklmnopqrstuvwxyz"[Math.floor(i / 26)]}`, kind: "topic", evidence: [{ id, confidence: 1 }], now: clock(app), step: "cluster" })).ok, true);
+  assert.equal((await post(app, "/forget", { id: first })).status, 200);
+  const second = (await put(app, "Pip needs a walk before the rain starts, the beagle gets restless.")).json.id;
+  // The first read still saw room, the way it did before other requests filled the queue.
+  const real = app.env.DB;
+  const stale = Object.create(real);
+  stale.prepare = (sql) => {
+    const st = real.prepare(sql);
+    if (!sql.includes("AS waiting")) return st;
+    return { bind: (...a) => ({ first: async () => ({ ...(await st.bind(...a).first()), waiting: 0 }) }) };
+  };
+  assert.deepEqual(await proposeFromHint({ ...app.env, DB: stale }, { memoryId: second, hint: PIP_HINT, now: clock(app) }), { ok: false, reason: "too_many" });
+  assert.equal((await rows(app, "SELECT COUNT(*) AS n FROM subjects WHERE status = 'proposed'"))[0].n, MAX_PROPOSED);
 });

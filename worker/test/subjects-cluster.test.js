@@ -687,3 +687,24 @@ test("a group named by a generic word the hint rule knows is dropped as generic,
   assert.equal(summary.dropped.generic, 1);
   assert.equal(summary.checked, 0);
 });
+
+test("two groups the proposer would save under one slug give one proposal, and the other is dropped as exists", async () => {
+  const app = await clusterApp();
+  await group(app, { n: 6, topic: "corolla", tag: "corolla", lead: "one" });
+  await group(app, { n: 5, topic: "corolla", tag: "the-corolla", lead: "two" });
+  await indexAll(app);
+  const propose = stubPropose();
+  const { summary } = await runStep(app, clusterStep, { propose });
+  assert.equal(propose.calls.length, 1);
+  assert.equal(summary.dropped.exists, 1);
+});
+
+test("a group whose name becomes a stop word once the leading the is dropped is dropped as generic", async () => {
+  const app = await clusterApp();
+  await group(app, { n: 5, topic: "feedback", tag: "the-feedback" });
+  await indexAll(app);
+  const propose = stubPropose();
+  const { summary } = await runStep(app, clusterStep, { propose });
+  assert.equal(propose.calls.length, 0);
+  assert.equal(summary.dropped.generic, 1);
+});

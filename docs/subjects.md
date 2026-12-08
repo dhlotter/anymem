@@ -75,7 +75,7 @@ ANYMEM_URL=https://memory.example.com ANYMEM_TOKEN=... node scripts/subjects-rep
 2. **Which memories.** Captured, explicit and imported memories. Profile, person and system memories are never linked.
 3. **Votes from before the walk.** Both modes send the walk's start time, and the neighbour vote counts only links made before it, so a link the walk itself made cannot pull in the next memory.
 4. **Ambiguous names are not audited again.** A memory whose name two subjects share is counted in the summary, and no `assign.ambiguous` row is written for it, so a rerun does not fill the audit trail.
-5. **Resume.** A walk that stops early, for example on a network error, prints its start time and cursor. Run the same command with `--before START --cursor CURSOR` to go on from there, with the same start, so the links it already made do not vote.
+5. **Resume.** A walk that stops early, for example on a network error, prints its start time and cursor. Run the same command with `--before START --cursor CURSOR` (just `--before START` when it stopped on its first page) to go on from there, with the same start, so the links it already made do not vote and the same memories are in the window.
 
 ## Subjects waiting for you
 

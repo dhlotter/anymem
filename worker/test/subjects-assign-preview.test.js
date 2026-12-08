@@ -351,3 +351,15 @@ test("a before= later than the Worker's clock is cut to it, so links made at thi
   const plain = await app.call(`${PATH}?days=1`);
   assert.deepEqual(plain.json.memories.find((m) => m.id === fresh).links.map((l) => l.how), ["vote"], "without before the same members vote");
 });
+
+test("a page returns the start it used, cut to the Worker's clock, and the window counts back from that start", async () => {
+  const { app } = await world(ON);
+  const old = await mem(app, THIRTY_WORDS.join(" "), { ageDays: 3 });
+  const ahead = await app.call(`${PATH}?days=1&before=${app.clock.t + DAY}`);
+  assert.equal(ahead.json.before, app.clock.t);
+  const resumed = await app.call(`${PATH}?days=1&before=${app.clock.t - 2.5 * DAY}`);
+  assert.ok(resumed.json.memories.some((m) => m.id === old), "a walk that started 2.5 days ago still reads a memory from 3 days ago");
+  const fresh = await app.call(`${PATH}?days=1`);
+  assert.equal(fresh.json.before, undefined);
+  assert.ok(!fresh.json.memories.some((m) => m.id === old));
+});

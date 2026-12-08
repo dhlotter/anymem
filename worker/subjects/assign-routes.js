@@ -56,10 +56,12 @@ async function assignPage({ env, url, now, memoryIds }, apply, counters) {
   const raw = url.searchParams.get("cursor");
   const cursor = raw ? CURSOR.exec(raw) : null;
   if (raw && !cursor) throw badRequest("cursor is not one this route gave out.");
-  const since = now() - days * DAY_MS;
   // The walk's start, sent on every page, so votes ignore links the walk itself made. The preview takes it too, so both decide alike.
-  // It is never later than the Worker's own clock, so a caller whose clock runs ahead cannot make the walk count its own links.
+  // It is never later than the Worker's own clock, so a caller whose clock runs ahead cannot make the walk count its own links. The
+  // page returns the start it used, and the caller sends that on the next page, so one walk keeps one start however the clocks move.
   const before = url.searchParams.has("before") ? Math.min(intParam(url, "before", { min: 1, max: Number.MAX_SAFE_INTEGER, fallback: now() }), now()) : undefined;
+  // The window counts back from the walk's start, so a walk resumed days later still reads the memories its first page would have.
+  const since = (before ?? now()) - days * DAY_MS;
   const { results } = await env.DB.prepare(
     `SELECT id, name, description, body, project, created_at FROM memories
      WHERE ${LIVE} AND origin IN (${ORIGINS.map(() => "?").join(", ")}) AND created_at >= ?${cursor ? " AND (created_at < ? OR (created_at = ? AND id < ?))" : ""}
@@ -93,5 +95,5 @@ async function assignPage({ env, url, now, memoryIds }, apply, counters) {
   }
   memoryIds.push(...page.map((m) => m.id));
   const last = page.at(-1);
-  return json({ ok: true, days, limit, memories, next_cursor: results.length > limit ? `${last.created_at}:${last.id}` : null });
+  return json({ ok: true, days, limit, ...(before === undefined ? {} : { before }), memories, next_cursor: results.length > limit ? `${last.created_at}:${last.id}` : null });
 }

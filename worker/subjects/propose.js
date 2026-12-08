@@ -39,6 +39,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** What the audit row says for each step that proposes, and for the system accepting a named thing by itself. */
 const STEPS = { propose: { route: "propose.subject", how: "hint" }, cluster: { route: "cluster.propose", how: "cluster" }, accept: { route: "accept.subject", how: "auto" } };
 
+/** The tag on the card of a proposal made from a hint. Nightly clustering makes project proposals too, and only a hint's may be accepted later with no click. */
+const HINT_TAG = "subject-source:hint";
+
 /** The kinds a hint may turn into an active subject with no click, when SUBJECTS_AUTO_ACCEPT is on. Each names one thing, so a wrong one is rare and easy to retire. */
 export const AUTO_ACCEPT_KINDS = ["person", "pet", "asset", "product", "project"];
 
@@ -125,7 +128,7 @@ export async function createProposed(env, { name, kind, evidence, now, madeBy = 
     if (taken) return { ok: false, reason: "exists" };
 
     const at = clock();
-    const parsed = await parseMemory(cardContent({ slug, kind, name: text, brief: PROPOSED_BRIEF }), ["subject", `subject:${slug}`, `subject-kind:${kind}`]);
+    const parsed = await parseMemory(cardContent({ slug, kind, name: text, brief: PROPOSED_BRIEF }), ["subject", `subject:${slug}`, `subject-kind:${kind}`, ...(who === "propose" ? [HINT_TAG] : [])]);
     const card = await memories.create({ ...parsed, origin: "system", status: "pending", harness: "" });
     cardId = card.id;
     try {
@@ -152,7 +155,7 @@ export async function createProposed(env, { name, kind, evidence, now, madeBy = 
       proof.map((e) =>
         db
           .prepare(
-            "INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence) SELECT ?, ?, 'about', ?, ?, ? WHERE EXISTS (SELECT 1 FROM memories WHERE id = ? AND deleted_at IS NULL AND valid_until IS NULL) AND NOT EXISTS (SELECT 1 FROM subjects WHERE id = ?) AND NOT EXISTS (SELECT 1 FROM links l JOIN subjects s ON s.id = l.target_id WHERE l.source_id = ? AND l.link_type = 'about' AND s.scope = 'private')",
+            "INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence) SELECT ?, ?, 'about', ?, ?, ? WHERE EXISTS (SELECT 1 FROM memories WHERE id = ? AND deleted_at IS NULL AND valid_until IS NULL AND status <> 'pending') AND NOT EXISTS (SELECT 1 FROM subjects WHERE id = ?) AND NOT EXISTS (SELECT 1 FROM links l JOIN subjects s ON s.id = l.target_id WHERE l.source_id = ? AND l.link_type = 'about' AND s.scope = 'private')",
           )
           .bind(e.id, card.id, at, madeBy, e.confidence, e.id, e.id, e.id),
       ),
@@ -250,11 +253,21 @@ async function liveEvidence(db, id) {
   return row?.n ?? 0;
 }
 
+/** Whether a waiting proposal was made from a hint. */
+async function fromHint(db, id) {
+  return Boolean(await db.prepare("SELECT 1 AS n FROM memory_tags WHERE memory_id = ? AND tag = ?").bind(id, HINT_TAG).first());
+}
+
+/** How many proposals wait for a click. A failed read counts as full, so a doubtful proposal is taken back. */
+async function waitingCount(db) {
+  return (await db.prepare("SELECT COUNT(*) AS n FROM subjects WHERE status = 'proposed'").first().catch(() => null))?.n ?? Number.MAX_SAFE_INTEGER;
+}
+
 /** Link one more memory to a proposal that waits for a click, under the same guards as the evidence of a new proposal, and never a link a person removed. Returns whether a link was made. */
 async function addEvidence(db, cardId, memoryId, now) {
   const res = await db
     .prepare(
-      "INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence) SELECT ?, ?, 'about', ?, 'system', 1 WHERE EXISTS (SELECT 1 FROM memories WHERE id = ? AND deleted_at IS NULL AND valid_until IS NULL) AND NOT EXISTS (SELECT 1 FROM subjects WHERE id = ?) AND NOT EXISTS (SELECT 1 FROM links l JOIN subjects s ON s.id = l.target_id WHERE l.source_id = ? AND l.link_type = 'about' AND s.scope = 'private') AND EXISTS (SELECT 1 FROM subjects WHERE id = ? AND status = 'proposed') AND NOT EXISTS (SELECT 1 FROM link_rejections WHERE source_id = ? AND target_id = ? AND link_type = 'about')",
+      "INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence) SELECT ?, ?, 'about', ?, 'system', 1 WHERE EXISTS (SELECT 1 FROM memories WHERE id = ? AND deleted_at IS NULL AND valid_until IS NULL AND status <> 'pending') AND NOT EXISTS (SELECT 1 FROM subjects WHERE id = ?) AND NOT EXISTS (SELECT 1 FROM links l JOIN subjects s ON s.id = l.target_id WHERE l.source_id = ? AND l.link_type = 'about' AND s.scope = 'private') AND EXISTS (SELECT 1 FROM subjects WHERE id = ? AND status = 'proposed') AND NOT EXISTS (SELECT 1 FROM link_rejections WHERE source_id = ? AND target_id = ? AND link_type = 'about')",
     )
     .bind(memoryId, cardId, now, memoryId, memoryId, memoryId, cardId, memoryId, cardId)
     .run();
@@ -317,13 +330,13 @@ export async function proposeFromHint(env, { memoryId, hint, now }) {
     if (auto && (await matchingSubject(env.DB, slug, ["active", "stale"]))) auto = false;
     // The same thing as a proposal that already waits: this memory is more evidence for it, not a second proposal. A named thing that
     // waits from before the switch was on (or from a failed accept) is accepted now, once enough live memories name it, unless a subject
-    // in use answers to a variant of the waiting card's own name. A waiting project always waits for a click: nightly clustering makes
-    // project proposals too, and those are a person's call.
+    // in use answers to a variant of the waiting card's own name. A waiting project that nightly clustering made always waits for a
+    // click, because those are a person's call. One a hint made carries the hint tag and may be accepted.
     const same = await matchingSubject(env.DB, slug, ["proposed"]);
     if (same) {
       if (!(await addEvidence(env.DB, same.id, memoryId, clock()))) return { ok: false, reason: "no_evidence" };
       await audit(env.DB, { step: "propose", conf: 1, now: clock, status: 200, ids: [same.id, memoryId] });
-      if (auto && AUTO_ACCEPT_KINDS.includes(same.kind) && same.kind !== "project" && !(await matchingSubject(env.DB, same.slug, ["active", "stale"])) && (await liveEvidence(env.DB, same.id)) >= hintMentions(env) && (await autoAccept(env, same.id, [memoryId], clock))) {
+      if (auto && AUTO_ACCEPT_KINDS.includes(same.kind) && (same.kind !== "project" || (await fromHint(env.DB, same.id))) && !(await matchingSubject(env.DB, same.slug, ["active", "stale"])) && (await liveEvidence(env.DB, same.id)) >= hintMentions(env) && (await autoAccept(env, same.id, [memoryId], clock))) {
         return { ok: true, merged: same.slug, accepted: same.slug };
       }
       return { ok: true, merged: same.slug };
@@ -347,7 +360,8 @@ export async function proposeFromHint(env, { memoryId, hint, now }) {
     // so a remembered mention that was forgotten since does not. A failed accept leaves the proposal waiting for a click.
     if (auto && made.linked >= hintMentions(env) && (await autoAccept(env, made.id, evidence, clock))) return { ok: true, accepted: made.slug };
     // It only got past a full queue because it was to be accepted at once. It was not, so it goes, and the queue stays at the cap.
-    if (auto && waiting >= MAX_PROPOSED) {
+    // The queue is counted again: other proposals may have filled it since the first read.
+    if (auto && (await waitingCount(env.DB)) > MAX_PROPOSED) {
       await dropProposal(env.DB, made.id, clock);
       return { ok: false, reason: "too_many" };
     }

@@ -90,7 +90,7 @@ export function mergeFields(kind, current, input, at) {
     // Removing a key the subject holds is allowed whatever the kind, so a subject that changes kind can drop a field its new kind does
     // not have. Any other null key is a typo, and a 200 would hide it.
     if (value === null) {
-      if (!(key in current) && !FIELD_KEYS[kind].includes(key)) throw badRequest(`${key} is not a field of this ${kind}.`, "bad_field");
+      if (!Object.hasOwn(current, key) && !FIELD_KEYS[kind].includes(key)) throw badRequest(`${key} is not a field of this ${kind}.`, "bad_field");
       delete out[key];
       continue;
     }
@@ -225,8 +225,11 @@ export function createSubjectStore(db, now = Date.now) {
       if (f.aliases !== undefined) set.aliases = JSON.stringify(checkAliases(f.aliases));
       const kind = f.kind === undefined ? cur.kind : checkKind(f.kind);
       const rekind = kind !== cur.kind;
-      // The card says the kind too. An undo of the card can bring back an old kind there, so asking for the kind the row holds writes it again.
-      const recard = rekind || (f.kind !== undefined && !String(cur.description ?? "").startsWith(`${kind} card for `));
+      // The card says the kind too, in its description and its subject-kind tag. An undo of the card can bring back an old kind in
+      // either, so asking for the kind the row holds writes both again when one is off.
+      const { results: tagRows } = await db.prepare("SELECT tag FROM memory_tags WHERE memory_id = ?").bind(id).all();
+      const cardTags = tagRows.map((r) => r.tag);
+      const recard = rekind || (f.kind !== undefined && (!String(cur.description ?? "").startsWith(`${kind} card for `) || !cardTags.includes(`subject-kind:${kind}`)));
       const name = f.name === undefined ? nameOf(cur) : checkName(f.name);
       // A dismissed proposal that comes back is a subject now, and the one line the system wrote is not a brief, the same as when it is accepted.
       const revived = f.status === "active" && cur.status === "retired" && f.brief === undefined && cur.body.trim() === PROPOSED_BRIEF;
@@ -244,12 +247,9 @@ export function createSubjectStore(db, now = Date.now) {
       // The person's text cites no memory. The links of an earlier system build go in the same batch as the new text, or forgetting a
       // memory that build cited would blank the person's own brief and its versions.
       const own = written ? [db.prepare("DELETE FROM links WHERE source_id = ? AND link_type = 'derived_from'").bind(id)] : [];
-      // A new kind is in the card's description and its subject-kind tag, so the card gets a new version too. Its other tags stay.
-      let tags;
-      if (recard) {
-        const { results } = await db.prepare("SELECT tag FROM memory_tags WHERE memory_id = ?").bind(id).all();
-        tags = [...results.map((r) => r.tag).filter((t) => !t.startsWith("subject-kind:")), `subject-kind:${kind}`];
-      }
+      // The kind is in the card's description and its subject-kind tag, so every new version of the card writes both with the row's
+      // kind, and a name or brief edit after an undo cannot leave the tag behind. Its other tags stay.
+      const tags = [...cardTags.filter((t) => !t.startsWith("subject-kind:")), `subject-kind:${kind}`];
       set.updated_at = at;
       const columns = Object.keys(set);
       // The kind and the fields were checked against each other as they were read. When either changes, the row must still hold what was
