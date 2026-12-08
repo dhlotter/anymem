@@ -835,7 +835,7 @@ test("a waiting project a hint made is accepted by a later hint once auto accept
   assert.equal(res.accepted, "greenhouse-build", JSON.stringify(res));
 });
 
-test("a named thing that read a queue with room is still taken back when the queue filled before its accept failed", async () => {
+test("a named thing that read a queue with room is still taken back when it is not accepted and the queue filled meanwhile", async () => {
   const app = await createApp({ env: { ...DEFAULT_ON, SUBJECTS_AUTO_ACCEPT: "on" } });
   const first = (await put(app, "Pip is my dog, a small brown beagle who hates thunder.", { subject: PIP_HINT })).json.id;
   const id = (await put(app, "A note for the evidence.")).json.id;

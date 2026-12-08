@@ -227,8 +227,9 @@ export function createSubjectStore(db, now = Date.now) {
       const rekind = kind !== cur.kind;
       // The card says the kind too, in its description and its subject-kind tag. An undo of the card can bring back an old kind in
       // either, so asking for the kind the row holds writes both again when one is off.
-      const { results: tagRows } = await db.prepare("SELECT tag FROM memory_tags WHERE memory_id = ?").bind(id).all();
-      const cardTags = tagRows.map((r) => r.tag);
+      // Read only when the card may be written: an edit of aliases, scope or status alone never needs them.
+      const maybeCard = f.kind !== undefined || f.name !== undefined || f.brief !== undefined || (f.status === "active" && cur.status === "retired");
+      const cardTags = maybeCard ? (await db.prepare("SELECT tag FROM memory_tags WHERE memory_id = ?").bind(id).all()).results.map((r) => r.tag) : [];
       const recard = rekind || (f.kind !== undefined && (!String(cur.description ?? "").startsWith(`${kind} card for `) || !cardTags.includes(`subject-kind:${kind}`)));
       const name = f.name === undefined ? nameOf(cur) : checkName(f.name);
       // A dismissed proposal that comes back is a subject now, and the one line the system wrote is not a brief, the same as when it is accepted.

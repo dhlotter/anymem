@@ -28,8 +28,9 @@ const snippetOf = (body) => {
 };
 
 /**
- * GET /admin/subjects/assign-preview?days=7&cursor=&limit=3
- * Pages through live captured and explicit memories made in the last days, newest first. Reply: {ok, days, limit, memories: [{id, name,
+ * GET /admin/subjects/assign-preview?days=7&cursor=&limit=3&before=MS
+ * Pages through live captured and explicit memories made in the last days (counted back from before when it is given), newest first.
+ * Reply: {ok, days, limit, before?, memories: [{id, name,
  * snippet, links: [{slug, confidence, how}], ambiguous, skipped}], next_cursor}. A memory that is already linked to a
  * subject shows only the links it does not have yet.
  */

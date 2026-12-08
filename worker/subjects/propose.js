@@ -4,6 +4,7 @@
 // named thing (AUTO_ACCEPT_KINDS) that enough live memories name is accepted at once, with no click. Topics, areas and nightly
 // cluster groups always wait for the click.
 import { recordAudit } from "../audit.js";
+import { LIVE } from "../system.js";
 import { parseMemory } from "../memory/parse.js";
 import { createStore } from "../memory/store.js";
 import { indexMemories } from "../search/indexer.js";
@@ -155,7 +156,7 @@ export async function createProposed(env, { name, kind, evidence, now, madeBy = 
       proof.map((e) =>
         db
           .prepare(
-            "INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence) SELECT ?, ?, 'about', ?, ?, ? WHERE EXISTS (SELECT 1 FROM memories WHERE id = ? AND deleted_at IS NULL AND valid_until IS NULL AND status <> 'pending') AND NOT EXISTS (SELECT 1 FROM subjects WHERE id = ?) AND NOT EXISTS (SELECT 1 FROM links l JOIN subjects s ON s.id = l.target_id WHERE l.source_id = ? AND l.link_type = 'about' AND s.scope = 'private')",
+            `INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence) SELECT ?, ?, 'about', ?, ?, ? WHERE EXISTS (SELECT 1 FROM memories WHERE id = ? AND ${LIVE}) AND NOT EXISTS (SELECT 1 FROM subjects WHERE id = ?) AND NOT EXISTS (SELECT 1 FROM links l JOIN subjects s ON s.id = l.target_id WHERE l.source_id = ? AND l.link_type = 'about' AND s.scope = 'private')`,
           )
           .bind(e.id, card.id, at, madeBy, e.confidence, e.id, e.id, e.id),
       ),
@@ -249,7 +250,7 @@ async function autoAccept(env, id, ids, clock) {
 
 /** How many live memories are evidence for a subject. */
 async function liveEvidence(db, id) {
-  const row = await db.prepare("SELECT COUNT(*) AS n FROM links l JOIN memories m ON m.id = l.source_id WHERE l.target_id = ? AND l.link_type = 'about' AND m.deleted_at IS NULL AND m.valid_until IS NULL AND m.status <> 'pending'").bind(id).first();
+  const row = await db.prepare(`SELECT COUNT(*) AS n FROM links l WHERE l.target_id = ? AND l.link_type = 'about' AND l.source_id IN (SELECT id FROM memories WHERE ${LIVE})`).bind(id).first();
   return row?.n ?? 0;
 }
 
@@ -267,7 +268,7 @@ async function waitingCount(db) {
 async function addEvidence(db, cardId, memoryId, now) {
   const res = await db
     .prepare(
-      "INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence) SELECT ?, ?, 'about', ?, 'system', 1 WHERE EXISTS (SELECT 1 FROM memories WHERE id = ? AND deleted_at IS NULL AND valid_until IS NULL AND status <> 'pending') AND NOT EXISTS (SELECT 1 FROM subjects WHERE id = ?) AND NOT EXISTS (SELECT 1 FROM links l JOIN subjects s ON s.id = l.target_id WHERE l.source_id = ? AND l.link_type = 'about' AND s.scope = 'private') AND EXISTS (SELECT 1 FROM subjects WHERE id = ? AND status = 'proposed') AND NOT EXISTS (SELECT 1 FROM link_rejections WHERE source_id = ? AND target_id = ? AND link_type = 'about')",
+      `INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence) SELECT ?, ?, 'about', ?, 'system', 1 WHERE EXISTS (SELECT 1 FROM memories WHERE id = ? AND ${LIVE}) AND NOT EXISTS (SELECT 1 FROM subjects WHERE id = ?) AND NOT EXISTS (SELECT 1 FROM links l JOIN subjects s ON s.id = l.target_id WHERE l.source_id = ? AND l.link_type = 'about' AND s.scope = 'private') AND EXISTS (SELECT 1 FROM subjects WHERE id = ? AND status = 'proposed') AND NOT EXISTS (SELECT 1 FROM link_rejections WHERE source_id = ? AND target_id = ? AND link_type = 'about')`,
     )
     .bind(memoryId, cardId, now, memoryId, memoryId, memoryId, cardId, memoryId, cardId)
     .run();
@@ -308,7 +309,7 @@ export async function proposeFromHint(env, { memoryId, hint, now }) {
     // Only the description and the body count, as in the write path: the front matter holds a label and a type, not what the memory says.
     // A memory that already belongs to a subject is left alone. It may belong to a private one, and a link to a new shared card would un-hide it.
     const memory = await env.DB.prepare(
-      "SELECT description, body, origin, (SELECT COUNT(*) FROM subjects WHERE status = 'proposed') AS waiting, EXISTS (SELECT 1 FROM links l JOIN subjects s ON s.id = l.target_id WHERE l.source_id = memories.id AND l.link_type = 'about' AND s.status <> 'retired') AS linked FROM memories WHERE id = ? AND deleted_at IS NULL AND valid_until IS NULL AND status <> 'pending'",
+      `SELECT description, body, origin, (SELECT COUNT(*) FROM subjects WHERE status = 'proposed') AS waiting, EXISTS (SELECT 1 FROM links l JOIN subjects s ON s.id = l.target_id WHERE l.source_id = memories.id AND l.link_type = 'about' AND s.status <> 'retired') AS linked FROM memories WHERE id = ? AND ${LIVE}`,
     )
       .bind(memoryId)
       .first();

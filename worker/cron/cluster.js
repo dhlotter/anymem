@@ -249,7 +249,7 @@ export async function planClusters(env, { now, budget, apply, propose }) {
 
   for (const g of groups) {
     const limit = Math.min(MAX_PROPOSALS, room);
-    // The slug the proposer will save (the-corolla is saved as corolla), checked as well as the group's own and reported in its place.
+    // The slug the proposer will save (the-corolla is saved as corolla), checked as well as the group's own, and a candidate reports it.
     const canon = proposedSlug(g.slug) ?? g.slug;
     if ([g.slug, canon].some((x) => STOP.has(x) || isGeneric(x.replace(/-/g, " ")))) drop(g, "generic");
     else if (!plainName(g.name)) drop(g, "bad_name");
@@ -281,7 +281,7 @@ export async function planClusters(env, { now, budget, apply, propose }) {
         if (apply) note(g.slug, { d: today });
         continue;
       }
-      // The slug is spoken for from here, so a later group that the proposer would save under the same slug is dropped as exists.
+      // The slug is spoken for from here, the same as a waiting proposal: a later group with that slug, or a variant of it, is dropped as exists.
       taken.set(canon, true);
       const candidate = { name: g.name, slug: canon, kind: g.kind, source: g.source, size: g.members.length, cohesion: mean, evidence: evidence.map((m) => ({ id: m.id, name: m.name })) };
       if (!apply) {
@@ -297,8 +297,8 @@ export async function planClusters(env, { now, budget, apply, propose }) {
           if (made?.reason === "too_many") room = 0;
           continue;
         }
-        out.candidates.push({ ...candidate, slug: made.slug ?? g.slug, id: made.id });
-        out.proposed.push(made.slug ?? g.slug);
+        out.candidates.push({ ...candidate, slug: made.slug ?? canon, id: made.id });
+        out.proposed.push(made.slug ?? canon);
         // a proposed group exists now, the exists rule covers it, no need to remember it
         delete memoNext[g.slug];
         memoChanged = true;

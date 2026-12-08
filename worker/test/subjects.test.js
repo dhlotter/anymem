@@ -159,6 +159,8 @@ test("null for a key that is neither held nor a field of the kind is refused, so
   const res = await post(app, "/subject/update", { slug: "pip", fields: { speices: null } });
   assert.deepEqual([res.status, res.json.code], [400, "bad_field"]);
   assert.equal((await post(app, "/subject/update", { slug: "pip", fields: { breed: null } })).status, 200, "a field of the kind may be removed though it is not set");
+  const inherited = await post(app, "/subject/update", { slug: "pip", fields: { constructor: null } });
+  assert.deepEqual([inherited.status, inherited.json.code], [400, "bad_field"], "a name every object inherits is not a held field");
 });
 
 test("POST /subject with null for a key that is not a field of the kind is refused too", async () => {
