@@ -238,6 +238,12 @@ export function createSubjectStore(db, now = Date.now) {
       // A changed brief was written by a person, so it is pinned too, unless the same request says otherwise.
       const written = f.brief !== undefined && brief !== cur.body.trim();
       const fieldsIn = written ? withPin(f.fields, brief) : f.fields;
+      // The person's brief replaces whatever the nightly build failed on, and the nightly step never looks at a pinned subject again, so
+      // the failure goes now: a stale subject is active again and its reason is cleared.
+      if (written) {
+        set.stale_reason = "";
+        if (cur.status === "stale" && f.status === undefined) set.status = "active";
+      }
       const fieldsNow = fieldsIn === undefined ? JSON.parse(cur.fields) : mergeFields(kind, JSON.parse(cur.fields), fieldsIn, at);
       if (fieldsIn !== undefined) set.fields = JSON.stringify(fieldsNow);
       if (rekind) {

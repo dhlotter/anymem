@@ -749,6 +749,16 @@ test("a brief a person writes through the API pins itself, and the nightly step 
   assert.match((await row(app, card)).body, /^Now\n- /);
 });
 
+test("a brief a person writes for a stale subject makes it active and clears the failure", async () => {
+  const app = await world();
+  const { card } = await subject(app, "pip", ["Pip weighs 12 kilos."]);
+  await app.env.DB.prepare("UPDATE subjects SET status = 'stale', stale_reason = 'uncited_number' WHERE id = ?").bind(card).run();
+  await post(app, "/subject/update", { slug: "pip", brief: "My own careful brief about Pip." });
+  const s = await subjectRow(app, card);
+  assert.deepEqual([s.status, s.stale_reason], ["active", ""]);
+  assert.equal(await pinOf(app, "pip"), "yes");
+});
+
 test("a brief that is unchanged, empty or sent with its own pin value does not decide the pin by itself", async () => {
   const app = await world();
   await post(app, "/subject", { slug: "pip", kind: "pet", name: "Pip" });
