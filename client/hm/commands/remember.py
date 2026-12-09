@@ -48,7 +48,11 @@ def say(res: dict) -> None:
         print(f"It replaces memory {old}, which is now closed history. Tell the person. To bring it back run undo.py {old}")
     if isinstance(res.get("kept_both"), dict):
         k = res["kept_both"]
-        print(f"Both stay live, the older one is {k.get('id')} ({k.get('reason')}). Do not retry. Ask the person only if one of the two should go.")
+        old = k.get("id")
+        # The Worker saw a possible clash and kept both, so both are recalled until the person picks. The judging is the person's, in session.
+        print(f"Possible clash: the older memory {old} may say something different, and both stay live ({k.get('reason')}). Do not retry. "
+              f"Show the person the clashing line of each (get.py {old}) and ask which is right. If the new one, status.py {old} deprecated. "
+              f"If the old one, status.py {mid} deprecated. If both are true, leave them.")
 
 
 def run(ns):

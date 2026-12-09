@@ -54,7 +54,9 @@ export const STALE_AFTER = 3;
 const OUTAGE_AFTER = 2;
 const PARALLEL = 4;
 
-const MEMBER_LIVE = "m.deleted_at IS NULL AND m.valid_until IS NULL AND m.status <> 'pending'";
+// A deprecated memory is closed history, as recall treats it, so it never feeds a brief or counts as a member: the loser of a settled clash
+// drops out and the next build is from what is left.
+const MEMBER_LIVE = "m.deleted_at IS NULL AND m.valid_until IS NULL AND m.status NOT IN ('pending', 'deprecated')";
 // A memory that has an about link to a private subject.
 const IN_PRIVATE = "EXISTS (SELECT 1 FROM links l2 JOIN subjects p ON p.id = l2.target_id WHERE l2.source_id = m.id AND l2.link_type = 'about' AND p.scope = 'private')";
 

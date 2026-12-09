@@ -113,6 +113,21 @@ test("a good brief is saved as a new version of the card, with derived_from link
   assert.equal((await row(app, card)).content, before);
 });
 
+test("a member deprecated after a settled clash drops out, and the brief is rebuilt without it", async () => {
+  const app = await world();
+  const { card, ids } = await subject(app, "pip", ["Pip weighs 12 kilos.", "Pip weighs 15 kilos."]);
+  model(app);
+  assert.equal((await run(app)).out.built, 1);
+  assert.match((await row(app, card)).body, /12 kilos/);
+  await storeOf(app).setStatus(ids[0], "deprecated");
+  app.clock.t += DAY;
+  assert.equal((await run(app)).out.built, 1, "the member change makes it a candidate again");
+  const body = (await row(app, card)).body;
+  assert.match(body, /15 kilos/);
+  assert.doesNotMatch(body, /12 kilos/);
+  assert.ok(blocks(app.prompts.at(-1)).every((b) => b.id !== ids[0]), "the deprecated memory is not shown to the model");
+});
+
 test("a subject whose members have not changed is left alone, a changed member makes it a candidate again", async () => {
   const app = await world();
   const { card, ids } = await subject(app, "pip", ["Pip weighs 12 kilos."]);

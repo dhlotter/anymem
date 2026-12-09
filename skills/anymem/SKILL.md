@@ -76,7 +76,7 @@ What the reply tells you, and what to do:
 2. `already stored as <id>`. The Worker refused an exact or near copy. Nothing to do.
 3. `warning: similar to <id>`. It was saved, and a close memory exists. Look at both with `get.py`. If one is stale, `status.py <id> deprecated`.
 4. `It replaces memory <id>`. The new memory clearly contradicts that one, which is now closed history. Tell the user in one line, so a silent replacement is never silent to them. `undo.py <id>` brings the old one back.
-5. `Both stay live`. The older memory is kept (it is pinned, long, or the Worker was unsure). Do not retry. Ask the user only if one of the two should go.
+5. `Possible clash`. The Worker saw that the new memory may contradict an older one and kept both (the older one is pinned, long, or the Worker was unsure), so both keep being recalled. Do not retry. Ask the person now, in one short message: the clashing line of each, quoted, and which is right. Do what they pick: the new one is right, `status.py <old> deprecated`. The old one is right, `status.py <new> deprecated`. Both are true, leave them. Never pick for them.
 6. `refused`. A screen said no (secret, instruction, injected text, a sensitive topic). Nothing was saved. Do not rephrase around it.
 7. A rate limit message. The Worker allows 40 writes per 10 minutes. Never loop `remember.py` over a list.
 
@@ -117,7 +117,7 @@ Pick the lightest fix that matches the change:
 
 1. A continuing thread (progress, an outcome, a refinement): `append.py <id> "text"`.
 2. A fix to a memory: `update.py <id> "full new text"`. Pass `--if-updated-at` with the time you read it when someone else may be editing.
-3. A real replacement: `remember.py` the new memory. If it contradicts the old one the Worker closes the old one itself. If the reply says both stay live and the old one is wrong, `status.py <old> deprecated`.
+3. A real replacement: `remember.py` the new memory. If it contradicts the old one the Worker closes the old one itself. If the reply says `Possible clash`, ask the person which is right, as in item 5 of the save replies.
 4. Any mistake: `undo.py <id>` reverts the last change, and `history.py <id>` shows every change.
 
 ## Promote
@@ -170,17 +170,18 @@ subject.py dismiss SLUG                # the person runs this, never you
 
 The person makes subjects, and the Worker links each new memory to the ones that exist, by name, alias and nearest memories. A grouping run is how the person makes and fills them. Run it only when they ask ("group my memories", "anymem group"). It needs the admin token: with a device token `unlinked` and `fold` are refused, so tell the person and stop. The doctor's `grouping` line says how many memories have no subject since the last run. The judgment is yours, in this session: no model on the Worker decides what belongs together.
 
-1. **Read the subjects.** `subject.py list --status active` and `--status stale`. Note each one's name and aliases (`show`).
+1. **Read the subjects.** `subject.py list --status active` and `--status stale`. Note each one's name and aliases (`show`). For each subject the run touches, read its members with `show` and `get.py` and note pairs that say different things about the same fact, such as two prices, two dates or two owners. A later fact that adds to an earlier one is not a clash.
 2. **Read a page.** `subject.py unlinked` prints 200 memories with no subject, newest first, one line each: id, name, description and tags. A member of a private subject is never listed. `link` takes the first 8 characters of an id. Add `--days N` to read only recent ones. Read one page at a time.
 3. **Propose in chat, as a numbered list.** Per item, one of:
    1. Add memories to an existing subject. Name the subject and list the memory names.
    2. Make a new subject: kind, slug, display name, aliases, and the memories that start it. Only a thing with several memories and a clear name. A subject is broad, such as a product with everything about shipping it.
    3. Fold a subject into another, when one is a part of the other (Google Play Console memories into the app they ship).
    4. Add an alias to an existing subject, when memories name it in a way its aliases miss. An alias links every future memory that says it, so never a common word.
+   5. Settle a clash. Quote the clashing line of each memory, with its id and date, and say which you think is current and why. The person picks.
 
    Leave the rest. Most memories are about no subject, and that is fine.
 4. **Wait for the person's answer.** They reply with the item numbers. Do only those.
-5. **Apply.** `subject.py add`, `alias` and `kind` for subjects, `subject.py link SLUG ID...` for the memories, `subject.py fold FROM INTO` for a fold. Fold moves the aliases but not the name, so add the name as an alias when it is specific enough.
+5. **Apply.** `subject.py add`, `alias` and `kind` for subjects, `subject.py link SLUG ID...` for the memories, `subject.py fold FROM INTO` for a fold, `status.py <id> deprecated` on the memory that lost a clash. A brief that cited it is rebuilt the next night from what is left. Fold moves the aliases but not the name, so add the name as an alias when it is specific enough.
 6. **Next page,** with the `--cursor` the last line gave, until the person stops or the pages end.
 7. **Finish with the backfill** when new aliases were added: the person runs `scripts/subjects-replay.mjs` from the repo (preview first, then `--apply`), which links older memories that name them.
 
