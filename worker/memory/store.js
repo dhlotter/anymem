@@ -389,7 +389,7 @@ export function createStore(db, now = Date.now) {
      * @param {{madeBy?: "user" | "system", confidence?: number | null}} [by] who made it, and how sure the system was
      * @returns {Promise<{created: boolean}>}
      */
-    async link(sourceId, targetId, type, { madeBy = "user", confidence = null, targetScope = null } = {}) {
+    async link(sourceId, targetId, type, { madeBy = "user", confidence = null } = {}) {
       if (typeof type !== "string" || !LINK_TYPE.test(type.trim().toLowerCase())) throw badRequest("type must be a short lowercase word such as about_person.");
       if (sourceId === targetId) throw badRequest("A memory cannot link to itself.");
       const { results } = await db.prepare("SELECT id FROM memories WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))").bind(JSON.stringify([sourceId, targetId])).all();
@@ -400,19 +400,13 @@ export function createStore(db, now = Date.now) {
       // same batch as the private one. A link a person made is theirs and stays (see ARCHITECTURE, the private rule).
       // A person who makes a link the system already made takes it over: it is theirs from now on, with no confidence, so the system
       // never deletes it. created stays false, because the link existed.
-      // With targetScope the link is written only while the target subject still has that scope, checked in the same batch, so a
-      // subject that turned shared between a caller's read and this write never takes members meant for a private one.
-      const scopeOk = "(? IS NULL OR EXISTS (SELECT 1 FROM subjects WHERE id = ? AND scope = ?))";
-      const guard = [targetScope, targetId, targetScope];
-      const own = madeBy === "user" ? [db.prepare(`UPDATE links SET made_by = 'user', confidence = NULL WHERE source_id = ? AND target_id = ? AND link_type = ? AND made_by = 'system' AND ${scopeOk}`).bind(sourceId, targetId, t, ...guard)] : [];
-      const res = await db.batch([
-        db.prepare(`INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence) SELECT ?, ?, ?, ?, ?, ? WHERE ${scopeOk}`).bind(sourceId, targetId, t, now(), madeBy, confidence, ...guard),
+      const own = madeBy === "user" ? [db.prepare("UPDATE links SET made_by = 'user', confidence = NULL WHERE source_id = ? AND target_id = ? AND link_type = ? AND made_by = 'system'").bind(sourceId, targetId, t)] : [];
+      const [res] = await db.batch([
+        db.prepare("INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence) VALUES (?, ?, ?, ?, ?, ?)").bind(sourceId, targetId, t, now(), madeBy, confidence),
         ...own,
         db.prepare(SHED_SHARED_SQL).bind(sourceId, t, targetId, sourceId),
-        db.prepare(`SELECT ${scopeOk} AS ok`).bind(...guard),
       ]);
-      const created = res[0].meta.changes > 0;
-      return targetScope === null ? { created } : { created, scopeChanged: !res.at(-1).results[0].ok };
+      return { created: res.meta.changes > 0 };
     },
 
     /**

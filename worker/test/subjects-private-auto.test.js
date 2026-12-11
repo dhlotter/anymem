@@ -280,18 +280,3 @@ test("shared links a person made stay when the memory turns private, so they sti
   const found = await assignMemory(app.env, { id, content: "Pipkin went to the vet on Saturday.", name: "vet-visit" });
   assert.deepEqual(found.links, [], "the shed keeps a person's links, so a fourth subject would break the cap");
 });
-
-test("a link sent with target_scope is refused once the subject's scope changed, and nothing is linked", async () => {
-  const app = await createApp({ env: ON });
-  const pip = await addSubject(app, { slug: "pip", kind: "pet", name: "Pip", scope: "private" });
-  const id = await plain(app, "---\nname: pip-ears\ndescription: Ears\nmetadata:\n  type: project\n---\n\nPip's ears are clean.");
-  // fold read pip as private, then the owner made it shared before the link was written
-  await app.env.DB.prepare("UPDATE subjects SET scope = 'shared' WHERE id = ?").bind(pip).run();
-  const res = await app.call("/link", { method: "POST", body: { source_id: id, target_id: pip, type: "about", target_scope: "private" } });
-  assert.equal(res.status, 409);
-  assert.equal(res.json.code, "scope_changed");
-  assert.deepEqual(await links(app, id), []);
-  const ok = await app.call("/link", { method: "POST", body: { source_id: id, target_id: pip, type: "about", target_scope: "shared" } });
-  assert.equal(ok.status, 200);
-  assert.equal(ok.json.created, true);
-});

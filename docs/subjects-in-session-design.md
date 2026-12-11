@@ -46,7 +46,7 @@ A new section of the anymem skill, run when you ask ("group my memories", "anyme
 4. **You answer** with the numbers to do, as with any other list.
 5. **Apply.** `subject.py add`, `alias` and `kind` exist. Two new commands do the rest:
    - `subject.py link SLUG ID...` links many memories to one subject, one `POST /link` call each, as a person's link.
-   - `subject.py fold FROM INTO` moves the members and the aliases, and retires FROM.
+   - `subject.py fold FROM INTO` moves the members and the aliases, and retires FROM, as one `POST /subject/fold` the Worker runs in one batch.
 6. **Finish with the backfill.** `scripts/subjects-replay.mjs --apply` links older memories that name the new aliases, so a new subject fills from the whole store, not only from what the agent read.
 
 The links the agent makes are person links, not system links. The privacy rule is the same as for any link: a memory linked to a private subject stays hidden from a closed device, unless it also has a link to a shared subject. Linking to a private subject sheds the system's links to shared subjects, but a shared link a person made stays, so grouping is not a privacy control on its own. Check a memory's links (`links.py ID`) before relying on it.

@@ -291,6 +291,50 @@ export function createSubjectStore(db, now = Date.now) {
     },
 
     /**
+     * Fold FROM into INTO in one batch: every about link to FROM is copied to INTO with its author and its time, FROM's aliases join
+     * INTO's, and FROM is retired. Both must be in use and of one scope. The batch checks both rows again as it writes, so a scope,
+     * status or alias change between the read and the write fails the whole fold (409 stale_update) and changes nothing.
+     * @returns {Promise<{moved: number, aliases: string[]}>} how many links INTO gained, and the aliases that moved
+     */
+    async fold(fromId, intoId) {
+      if (fromId === intoId) throw badRequest("FROM and INTO are the same subject.", "same_subject");
+      const [from, into] = [await row("id", fromId), await row("id", intoId)];
+      if (!from || !into) throw notFound("No subject with that id or slug.");
+      for (const s of [from, into]) {
+        if (!["active", "stale"].includes(s.status)) throw conflict(`${s.slug} is ${s.status}, not in use. Accept or bring it back first.`, "not_in_use");
+      }
+      // A shared subject that took in a private one's members would show them to every device.
+      if (from.scope !== into.scope) throw conflict(`${from.slug} is ${from.scope} and ${into.slug} is ${into.scope}. Make their scopes match first.`, "scope_mismatch");
+      const have = JSON.parse(into.aliases);
+      // The aliases move. The name and slug do not, because a short name such as play would link every memory that says it.
+      const moved = JSON.parse(from.aliases).filter((a) => !have.includes(a));
+      if (have.length + moved.length > MAX_ALIASES) throw badRequest(`${into.slug} would have ${have.length + moved.length} aliases and a subject takes at most ${MAX_ALIASES}. Remove some first.`, "bad_alias");
+      const at = now();
+      // A row that changed since it was read gets a NULL kind, which the NOT NULL constraint refuses, so the batch rolls back.
+      const still = (s) => db.prepare("UPDATE subjects SET kind = CASE WHEN scope = ? AND status IN ('active', 'stale') AND aliases = ? THEN kind ELSE NULL END WHERE id = ?").bind(s.scope, s.aliases, s.id);
+      try {
+        const res = await db.batch([
+          still(from),
+          still(into),
+          // Author and time come along, so a fold of links the system made is not a person's grouping run, and a link the person
+          // removed from INTO before (a rejection) is not made again.
+          db.prepare(
+            `INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence)
+             SELECT l.source_id, ?, 'about', l.created_at, l.made_by, l.confidence FROM links l
+             WHERE l.target_id = ? AND l.link_type = 'about' AND l.source_id <> ?
+               AND NOT EXISTS (SELECT 1 FROM link_rejections r WHERE r.source_id = l.source_id AND r.target_id = ? AND r.link_type = 'about')`,
+          ).bind(intoId, fromId, intoId, intoId),
+          db.prepare("UPDATE subjects SET aliases = ?, updated_at = ? WHERE id = ?").bind(JSON.stringify([...have, ...moved]), at, intoId),
+          db.prepare("UPDATE subjects SET status = 'retired', updated_at = ? WHERE id = ?").bind(at, fromId),
+        ]);
+        return { moved: res[2].meta.changes, aliases: moved };
+      } catch (err) {
+        if (/NOT NULL constraint failed: subjects\.kind/.test(String(err?.message))) throw conflict("A subject changed since it was read. Run fold again.", "stale_update");
+        throw err;
+      }
+    },
+
+    /**
      * Subjects newest updated first. q is a case blind piece of the slug, the name or an alias.
      * @param {{kind?: string, status?: string, scope?: string, q?: string}} [f]
      */

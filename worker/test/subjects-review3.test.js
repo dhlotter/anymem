@@ -152,7 +152,7 @@ test("a read between the clear and the change finds the brief already blank, for
     const real = app.env.DB;
     const seen = [];
     // the closed device reads the card right after the batch that stores the change, which is the moment the old order left the text readable
-    const mark = act === "link" ? /INSERT OR IGNORE INTO links \(source_id, target_id, link_type, created_at, made_by, confidence\) SELECT/ : /UPDATE memories SET deleted_at/;
+    const mark = act === "link" ? /INSERT OR IGNORE INTO links \(source_id, target_id, link_type, created_at, made_by, confidence\) VALUES/ : /UPDATE memories SET deleted_at/;
     app.env.DB = {
       prepare: (sql) => real.prepare(sql),
       exec: (sql) => real.exec(sql),

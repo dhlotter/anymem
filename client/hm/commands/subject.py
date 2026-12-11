@@ -84,9 +84,6 @@ def _screened(text: str, what: str) -> "int | None":
     return _refuse(f"not saved, the {what} looks like it holds a secret ({', '.join(secrets)}). Remove it and run again.") if secrets else None
 
 
-MAX_ALIASES = 20  # the Worker's cap on a subject's aliases (worker/subjects/store.js)
-
-
 def _get(slug: str) -> dict:
     return api.request("GET", "/subject?" + urlencode({"slug": slug}), timeout=30).get("subject") or {}
 
@@ -240,16 +237,11 @@ def _unlinked(ns) -> int:
     return 0
 
 
-def _link_all(card: str, ids, scope: "str | None" = None) -> "tuple[int, int, list]":
-    """Link each memory to the card. With scope (fold) the ids are the server's own, sent as they are, never read as a prefix a
-    short imported id could share with another memory, and each link holds only while the card still has that scope."""
+def _link_all(card: str, ids) -> "tuple[int, int, list]":
     made, had, failed = 0, 0, []
     for mid in ids:
         try:
-            body = {"source_id": mid if scope else skill.resolve(mid), "target_id": card, "type": "about"}
-            if scope:
-                body["target_scope"] = scope
-            created = api.request("POST", "/link", body, timeout=30).get("created")
+            created = api.request("POST", "/link", {"source_id": skill.resolve(mid), "target_id": card, "type": "about"}, timeout=30).get("created")
         except api.ApiError as err:
             failed.append(f"{mid} ({err.message})")
             continue
@@ -290,31 +282,21 @@ def _link(ns) -> int:
 
 
 def _fold(ns) -> int:
+    """One call. The Worker checks both subjects, copies the members' links with their author and time, moves the aliases and retires
+    FROM in one batch, so nothing can change between the steps and a refusal changes nothing."""
     if ns.source == ns.target:
         return _refuse("FROM and INTO are the same subject.")
-    src, dst = _get(ns.source), _get(ns.target)
-    why = _in_use(src, ns.source) or _in_use(dst, ns.target)
-    if why:
-        return _refuse(why)
-    # A shared subject that took in a private one's members would show them to every device.
-    if src.get("scope") != dst.get("scope"):
-        return _refuse(f"{ns.source} is {src.get('scope')} and {ns.target} is {dst.get('scope')}. Make their scopes match first.")
-    members = [m["id"] for m in src.get("members") or [] if m.get("id")]
-    # ponytail: GET /subject lists at most 200 members, so a bigger subject is refused, not moved in part. A paged member route lifts this.
-    if int(src.get("member_count") or 0) > len(members):
-        return _refuse(f"{ns.source} has {src.get('member_count')} members and only {len(members)} can be read at once, so it cannot be folded whole.")
-    have = [str(a) for a in dst.get("aliases") or []]
-    # The aliases move. The name and slug do not, because a short name such as play would link every memory that says it.
-    new = [a for a in (str(x) for x in src.get("aliases") or []) if a not in have]
-    if len(have) + len(new) > MAX_ALIASES:
-        return _refuse(f"{ns.target} would have {len(have) + len(new)} aliases and a subject takes at most {MAX_ALIASES}. Remove some first.")
-    code = _report(ns.target, *_link_all(dst["id"], members, scope=dst.get("scope")))
-    if code:
-        return _refuse(f"{ns.source} was not retired, because some members did not move. Run fold again.")
-    if new:
-        _update(ns.target, aliases=have + new)
-    _update(ns.source, status="retired")
-    print(f"retired {ns.source}" + (f", aliases moved: {', '.join(new)}" if new else "") + f". Its name {_one_line(src.get('name') or ns.source)} was not made an alias, add it with alias if it is specific enough.")
+    try:
+        res = api.request("POST", "/subject/fold", {"from": ns.source, "into": ns.target}, timeout=60)
+    except api.ApiError as err:
+        if err.message == "No such route.":
+            raise api.ApiError(err.status, "This Worker cannot fold yet. Redeploy it with setup.py, then run this again.", err.body) from err
+        if err.status in (400, 409):
+            return _refuse(err.message)
+        raise
+    new = [str(a) for a in res.get("aliases") or []]
+    print(f"linked {int(res.get('moved') or 0)} to {ns.target}")
+    print(f"retired {ns.source}" + (f", aliases moved: {', '.join(new)}" if new else "") + f". Its name was not made an alias, add it with alias if it is specific enough.")
     return 0
 
 

@@ -67,6 +67,18 @@ export async function updateSubject(c) {
   return json({ ok: true, subject });
 }
 
+/** POST /subject/fold {from, into}, slugs. Moves FROM's members and aliases to INTO and retires FROM, all in one batch. */
+export async function foldSubject(c) {
+  const { request, env, now, maxBody, memoryIds } = c;
+  const body = await readJson(request, maxBody);
+  const store = createSubjectStore(env.DB, now);
+  const [from, into] = [await store.idOf({ slug: body.from }), await store.idOf({ slug: body.into })];
+  if (!from || !into) throw notFound(`No subject ${from ? body.into : body.from}.`);
+  memoryIds.push(from, into);
+  const { moved, aliases } = await store.fold(from, into);
+  return json({ ok: true, moved, aliases, subject: await store.get(into) });
+}
+
 /**
  * A closed device is not told when a brief was built or why it is stale. "members_changed" and a blank build time say that a member
  * of the subject has just gone private or been forgotten, which is the one thing a closed device must not learn.
