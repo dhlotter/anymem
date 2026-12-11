@@ -132,6 +132,19 @@ test("a member the person linked to FROM gets a person's link on INTO, even wher
   assert.deepEqual((await linksTo(app, mm)).map((l) => [l.made_by, l.confidence]), [["user", null]]);
 });
 
+test("a system link taken over by a fold carries the person's time, so the grouping watermark does not move", async () => {
+  const { app, play, mm } = await world();
+  const t0 = app.clock.t;
+  const a = await mem(app, "a");
+  app.clock.t = t0 - 10_000;
+  await about(app, a, play);
+  app.clock.t = t0;
+  await app.env.DB.prepare("INSERT INTO links (source_id, target_id, link_type, made_by, confidence, created_at) VALUES (?, ?, 'about', 'system', 0.7, ?)").bind(a, mm, t0 - 5).run();
+  await fold(app, "play", "mm");
+  assert.equal((await linksTo(app, mm))[0].created_at, t0 - 10_000);
+  assert.equal((await app.call("/admin/subjects/unlinked")).json.since_group.at, t0 - 10_000);
+});
+
 test("fold slugs that are not strings are a 400, not a 500", async () => {
   const { app } = await world();
   for (const body of [{ from: ["play"], into: "mm" }, { from: "play", into: { slug: "mm" } }, {}]) {

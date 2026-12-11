@@ -331,12 +331,14 @@ export function createSubjectStore(db, now = Date.now) {
              WHERE l.target_id = ? AND l.link_type = 'about' AND l.source_id <> ?
                AND NOT EXISTS (SELECT 1 FROM link_rejections r WHERE r.source_id = l.source_id AND r.target_id = ? AND r.link_type = 'about')`,
           ).bind(intoId, fromId, intoId, intoId),
-          // A member the person linked to FROM keeps a person's link on INTO, even where the system had linked it there already,
-          // so the system can never shed it.
+          // A member the person linked to FROM keeps a person's link on INTO, even where the system had linked it there already, so the
+          // system can never shed it. It takes the time of the person's link, so the grouping watermark does not move to the system's.
           db.prepare(
-            `UPDATE links SET made_by = 'user', confidence = NULL WHERE target_id = ? AND link_type = 'about' AND made_by = 'system'
+            `UPDATE links SET made_by = 'user', confidence = NULL,
+               created_at = (SELECT f.created_at FROM links f WHERE f.source_id = links.source_id AND f.target_id = ? AND f.link_type = 'about')
+             WHERE target_id = ? AND link_type = 'about' AND made_by = 'system'
                AND source_id IN (SELECT source_id FROM links WHERE target_id = ? AND link_type = 'about' AND made_by <> 'system')`,
-          ).bind(intoId, fromId),
+          ).bind(fromId, intoId, fromId),
           db.prepare("UPDATE subjects SET aliases = ?, updated_at = ? WHERE id = ?").bind(JSON.stringify([...have, ...moved]), at, intoId),
           db.prepare("UPDATE subjects SET status = 'retired', updated_at = ? WHERE id = ?").bind(at, fromId),
         ]);
