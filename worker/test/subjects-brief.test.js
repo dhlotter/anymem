@@ -210,6 +210,7 @@ test("check 4: a trashed, closed or pending member cannot be cited as current", 
   assert.equal(checkBrief(GOOD, [member("m-pip", PIP.text, { valid_until: 5 }), COROLLA]).check, "trashed_member", "closed by a newer memory");
   assert.equal(checkBrief(GOOD, [member("m-pip", PIP.text, { superseded_by: "m-new" }), COROLLA]).check, "trashed_member");
   assert.equal(checkBrief(GOOD, [member("m-pip", PIP.text, { status: "pending" }), COROLLA]).check, "trashed_member");
+  assert.equal(checkBrief(GOOD, [member("m-pip", PIP.text, { status: "deprecated" }), COROLLA]).check, "trashed_member", "deprecated while the model wrote");
   assert.equal(checkBrief([line("The Corolla service cost 1450 rand.", ["m-car"])], trashed).ok, true, "a line that does not cite it is fine");
 });
 

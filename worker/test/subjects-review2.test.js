@@ -427,3 +427,10 @@ test("a closed device is not told when a brief was built or why it is stale, the
     assert.equal(s.built_at, null);
   }
 });
+
+test("the backup finds a cited member that was deprecated, so a settled clash's loser leaves the brief", async () => {
+  const { app, cottage, m } = await world();
+  assert.deepEqual(await clearIneligible(app.env, { now: () => app.clock.t }), []);
+  await app.env.DB.prepare("UPDATE memories SET status = 'deprecated' WHERE id = ?").bind(m).run();
+  assert.deepEqual(await clearIneligible(app.env, { now: () => app.clock.t }), [cottage]);
+});

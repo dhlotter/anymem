@@ -176,7 +176,7 @@ export async function clearIneligible(env, { now, room, only, ctx, limit = MAX_C
       `SELECT s.id, s.slug, c.description, c.content, ${QUESTION_VECTORS("s.id")} AS qvec FROM subjects s JOIN memories c ON c.id = s.id
        WHERE ${only ? "s.id = ? AND " : ""}EXISTS (SELECT 1 FROM links l LEFT JOIN memories m ON m.id = l.target_id
                      WHERE l.source_id = s.id AND l.link_type = 'derived_from'
-                       AND (m.id IS NULL OR m.deleted_at IS NOT NULL OR m.valid_until IS NOT NULL OR (s.scope <> 'private' AND ${IN_PRIVATE("m.id")})))
+                       AND (m.id IS NULL OR m.deleted_at IS NOT NULL OR m.valid_until IS NOT NULL OR m.status = 'deprecated' OR (s.scope <> 'private' AND ${IN_PRIVATE("m.id")})))
        ORDER BY s.id LIMIT ?`,
     )
     .bind(...(only ? [only] : []), limit)
