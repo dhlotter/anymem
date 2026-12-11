@@ -240,10 +240,9 @@ export function createSubjectStore(db, now = Date.now) {
       const fieldsIn = written ? withPin(f.fields, brief) : f.fields;
       // The person's brief replaces whatever the nightly build failed on, and the nightly step never looks at a pinned subject again, so
       // the failure goes now: a stale subject is active again and its reason is cleared.
-      if (written) {
-        set.stale_reason = "";
-        if (cur.status === "stale" && f.status === undefined) set.status = "active";
-      }
+      // The promotion is decided in the UPDATE, so a retire that lands between this read and the write is not undone.
+      const promote = written && cur.status === "stale" && f.status === undefined;
+      if (written) set.stale_reason = "";
       const fieldsNow = fieldsIn === undefined ? JSON.parse(cur.fields) : mergeFields(kind, JSON.parse(cur.fields), fieldsIn, at);
       if (fieldsIn !== undefined) set.fields = JSON.stringify(fieldsNow);
       if (rekind) {
@@ -266,7 +265,8 @@ export function createSubjectStore(db, now = Date.now) {
       const guarded = rekind || fieldsIn !== undefined;
       const plain = columns.filter((c) => c !== "kind");
       const guard = guarded ? ", kind = CASE WHEN kind = ? AND fields = ? THEN ? ELSE NULL END" : "";
-      const save = db.prepare(`UPDATE subjects SET ${plain.map((c) => `${c} = ?`).join(", ")}${guard} WHERE id = ?`).bind(...plain.map((c) => set[c]), ...(guarded ? [cur.kind, cur.fields, kind] : []), id);
+      const lift = promote ? ", status = CASE WHEN status = 'stale' THEN 'active' ELSE status END" : "";
+      const save = db.prepare(`UPDATE subjects SET ${plain.map((c) => `${c} = ?`).join(", ")}${lift}${guard} WHERE id = ?`).bind(...plain.map((c) => set[c]), ...(guarded ? [cur.kind, cur.fields, kind] : []), id);
       // A dismissed proposal that comes back turns into a shared subject, so evidence memories that have a private link since lose their link first.
       // A private subject that turns shared the same: its members that also belong to another private subject lose the system's link to it.
       const first = [];

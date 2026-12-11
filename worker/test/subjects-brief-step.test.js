@@ -773,6 +773,20 @@ test("a brief a person writes for a stale subject makes it active and clears the
   assert.equal(await pinOf(app, "pip"), "yes");
 });
 
+test("a retire that lands while a brief edit is in flight is not undone by the edit", async () => {
+  const app = await world();
+  const { card } = await subject(app, "pip", ["Pip weighs 12 kilos."]);
+  await app.env.DB.prepare("UPDATE subjects SET status = 'stale', stale_reason = 'uncited_number' WHERE id = ?").bind(card).run();
+  const realBatch = app.env.DB.batch.bind(app.env.DB);
+  app.env.DB.batch = async (statements) => {
+    app.env.DB.batch = realBatch;
+    await app.env.DB.prepare("UPDATE subjects SET status = 'retired' WHERE id = ?").bind(card).run(); // a second request retires it
+    return realBatch(statements);
+  };
+  await post(app, "/subject/update", { slug: "pip", brief: "My own careful brief about Pip." });
+  assert.equal((await subjectRow(app, card)).status, "retired");
+});
+
 test("a brief that is unchanged, empty or sent with its own pin value does not decide the pin by itself", async () => {
   const app = await world();
   await post(app, "/subject", { slug: "pip", kind: "pet", name: "Pip" });
