@@ -245,10 +245,10 @@ def _link_all(card: str, ids, scope: "str | None" = None) -> "tuple[int, int, li
     short imported id could share with another memory, and each link holds only while the card still has that scope."""
     made, had, failed = 0, 0, []
     for mid in ids:
-        body = {"source_id": mid if scope else skill.resolve(mid), "target_id": card, "type": "about"}
-        if scope:
-            body["target_scope"] = scope
         try:
+            body = {"source_id": mid if scope else skill.resolve(mid), "target_id": card, "type": "about"}
+            if scope:
+                body["target_scope"] = scope
             created = api.request("POST", "/link", body, timeout=30).get("created")
         except api.ApiError as err:
             failed.append(f"{mid} ({err.message})")

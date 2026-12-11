@@ -147,6 +147,8 @@ test("a cursor keeps its page's window, even when days is left off or the clock 
   app.clock.t += 3 * DAY; // the run paused for the person's yes
   const second = await app.call(`${PATH}?limit=2&cursor=${encodeURIComponent(first.json.next_cursor)}`);
   assert.deepEqual(second.json.memories.map((m) => m.id), ids.slice(2, 4), "the 6 day old memory is still read, the 20 day old one is not");
+  assert.equal(second.json.days, 7, "the page says the window it read");
+  assert.equal((await app.call(`${PATH}?days=0&cursor=${encodeURIComponent(first.json.next_cursor)}`)).status, 200, "days is not read with a cursor");
   assert.equal(second.json.next_cursor, null);
 });
 
@@ -174,4 +176,13 @@ test("a person's link to a subject whose card is in the trash does not set the g
   await mem(app, "loose", { ageDays: 1 });
   const res = await app.call(PATH);
   assert.equal(res.json.since_group, null, "no person link to a subject in use");
+});
+
+test("a page carries excerpts, not whole fields, so an imported memory with huge metadata cannot blow the page", async () => {
+  const app = await createApp();
+  const id = await mem(app, "big", { tags: ["t".repeat(400)] });
+  await app.env.DB.prepare("UPDATE memories SET description = ? WHERE id = ?").bind("d".repeat(100_000), id).run();
+  const res = await app.call(PATH);
+  assert.equal(res.json.memories[0].description.length, 300);
+  assert.equal(res.json.memories[0].tags[0].length, 300);
 });

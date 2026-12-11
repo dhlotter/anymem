@@ -241,7 +241,7 @@ export function createSubjectStore(db, now = Date.now) {
       // The person's brief replaces whatever the nightly build failed on, and the nightly step never looks at a pinned subject again, so
       // the failure goes now: a stale subject is active again and its reason is cleared.
       // The promotion is decided in the UPDATE, so a retire that lands between this read and the write is not undone.
-      const promote = written && cur.status === "stale" && f.status === undefined;
+      const promote = written && f.status === undefined;
       if (written) set.stale_reason = "";
       const fieldsNow = fieldsIn === undefined ? JSON.parse(cur.fields) : mergeFields(kind, JSON.parse(cur.fields), fieldsIn, at);
       if (fieldsIn !== undefined) set.fields = JSON.stringify(fieldsNow);

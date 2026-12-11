@@ -431,6 +431,11 @@ test("a closed device is not told when a brief was built or why it is stale, the
 test("the backup finds a cited member that was deprecated, so a settled clash's loser leaves the brief", async () => {
   const { app, cottage, m } = await world();
   assert.deepEqual(await clearIneligible(app.env, { now: () => app.clock.t }), []);
+  const versions = async () => (await app.env.DB.prepare("SELECT COUNT(*) AS n FROM memory_versions WHERE memory_id = ? AND TRIM(COALESCE(json_extract(snapshot, '$.body'), '')) <> ''").bind(cottage).first()).n;
+  const before = await versions();
+  assert.ok(before > 0, "the card has an earlier brief in its history");
   await app.env.DB.prepare("UPDATE memories SET status = 'deprecated' WHERE id = ?").bind(m).run();
   assert.deepEqual(await clearIneligible(app.env, { now: () => app.clock.t }), [cottage]);
+  assert.equal(await versions(), before + 1, "a deprecation clears the live brief and keeps every earlier one");
+  assert.equal((await app.env.DB.prepare("SELECT COUNT(*) AS n FROM links WHERE source_id = ? AND link_type = 'derived_from'").bind(cottage).first()).n, 0);
 });
