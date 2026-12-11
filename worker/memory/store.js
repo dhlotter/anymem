@@ -411,7 +411,8 @@ export function createStore(db, now = Date.now) {
         db.prepare(SHED_SHARED_SQL).bind(sourceId, t, targetId, sourceId),
         db.prepare(`SELECT ${scopeOk} AS ok`).bind(...guard),
       ]);
-      return { created: res[0].meta.changes > 0, scopeChanged: !res.at(-1).results[0].ok };
+      const created = res[0].meta.changes > 0;
+      return targetScope === null ? { created } : { created, scopeChanged: !res.at(-1).results[0].ok };
     },
 
     /**
