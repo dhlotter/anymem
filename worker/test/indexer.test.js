@@ -281,20 +281,77 @@ test("a losing pass whose delete fails still clears the key ids, so the memory i
     }
     return realRun(model, input);
   };
-  // The newer pass finishes, then the losing pass's delete fails.
+  // The newer pass runs to the end and saves its keys, then the losing pass's delete fails.
   let raced = false;
-  app.env.VECTORIZE.deleteByIds = async () => {
-    if (!raced) {
-      raced = true;
-      app.env.VECTORIZE.deleteByIds = async () => {
-        throw new Error("down");
-      };
-      await indexMemories(app.env, [ids[0]], () => app.clock.t).catch(() => {});
-    }
-    throw new Error("down");
+  const realDelete = app.env.VECTORIZE.deleteByIds.bind(app.env.VECTORIZE);
+  const down = async () => {
+    throw new Error("vectorize down");
   };
-  await assert.rejects(indexMemories(app.env, [ids[0]], () => app.clock.t));
+  app.env.VECTORIZE.deleteByIds = async (batch) => {
+    if (raced) return down();
+    raced = true;
+    app.env.VECTORIZE.deleteByIds = realDelete;
+    await indexMemories(app.env, [ids[0]], () => app.clock.t);
+    const saved = await keysOf(app, ids[0]);
+    assert.ok(saved.length && saved.every((k) => k.vector_id), "the newer pass saved its keys");
+    app.env.VECTORIZE.deleteByIds = down;
+    return down(batch);
+  };
+  await assert.rejects(indexMemories(app.env, [ids[0]], () => app.clock.t), /vectorize down/);
   assert.ok(raced, "the race happened");
   assert.equal(await countPending(app.env.DB), 1, "the memory waits for the next reindex");
   assert.ok((await keysOf(app, ids[0])).every((k) => k.vector_id === null));
+});
+
+test("with a budget, a pass that would not fit is not started, sized from the keys it needs", async () => {
+  const { app, ids } = await appWith([note("n", "d", "word ".repeat(2000))]);
+  await storeOf(app).update({ id: ids[0], content: note("n", "d", "word ".repeat(2001)) });
+  const asked = [];
+  const before = embedCalls(app);
+  // Room for the two reads only: the keys of this long memory need more than that.
+  const left = await indexMemories(app.env, [ids[0]], () => app.clock.t, (n) => (asked.push(n), n <= 2));
+  assert.deepEqual(left, [ids[0]], "the memory is reported as still waiting");
+  assert.equal(embedCalls(app), before, "nothing was embedded");
+  assert.ok(asked[0] >= 1 + 1 + 1 + 2, `asked for ${asked[0]}`);
+  assert.equal(await countPending(app.env.DB), 1);
+});
+
+test("when a later swap fails, a memory already found to have changed still loses its ids", async () => {
+  const { app, ids } = await appWith([note("a", "d", "first a"), note("b", "d", "first b")]);
+  const store = storeOf(app);
+  await store.update({ id: ids[0], content: note("a", "d", "second a") });
+  await store.update({ id: ids[1], content: note("b", "d", "second b") });
+  let hit = false;
+  let embedded = false;
+  const realRun = app.env.AI.run.bind(app.env.AI);
+  app.env.AI.run = async (model, input) => {
+    if (!hit) {
+      hit = true;
+      app.clock.t += 10;
+      await store.update({ id: ids[0], content: note("a", "d", "third a about quails") });
+      embedded = true;
+    }
+    return realRun(model, input);
+  };
+  // After the first memory loses its check, a newer pass for it saves its keys, and then the next swap fails.
+  const realBatch = app.env.DB.batch.bind(app.env.DB);
+  let lost = false;
+  let thrown = false;
+  const wrapped = async (statements) => {
+    if (lost && !thrown) {
+      thrown = true;
+      app.env.DB.batch = realBatch;
+      await indexMemories(app.env, [ids[0]], () => app.clock.t);
+      assert.ok((await keysOf(app, ids[0])).every((k) => k.vector_id), "the newer pass saved its keys");
+      app.env.DB.batch = wrapped;
+      throw new Error("d1 down");
+    }
+    const res = await realBatch(statements);
+    if (embedded && res.at(-1)?.results?.[0]?.ok === 0) lost = true;
+    return res;
+  };
+  app.env.DB.batch = wrapped;
+  await assert.rejects(indexMemories(app.env, ids, () => app.clock.t), /d1 down/);
+  assert.ok(lost && thrown, "the first memory lost its check and the next swap failed");
+  assert.ok((await keysOf(app, ids[0])).every((k) => k.vector_id === null), "the changed memory keeps no ids");
 });

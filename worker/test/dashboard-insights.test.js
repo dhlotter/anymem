@@ -363,6 +363,7 @@ test("stepView turns one step of a run into a state and a short phrase", () => {
   const ok = stepView("probation", { probation_ended: 2, retired_never_recalled: 1, more: true, examples: { never_recalled: ["x"] }, subrequests: 4, ms: 30 });
   assert.deepEqual(ok, { name: "probation", state: "ok", headline: "probation ended 2, retired never recalled 1", more: true, ms: 30, subrequests: 4 });
   assert.equal(stepView("x", null).state, "ok");
+  assert.equal(stepView("briefs", { built: 3, indexed: 0, index_failed: true }).headline, "built 3, indexed 0, index failed", "a failed indexing shows beside the counts");
 });
 
 test("runs lists the latest runs newest first with each step, and tolerates a damaged summary", async () => {
