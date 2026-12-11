@@ -4,11 +4,6 @@
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 const RUN_LIMIT_MS = 2 * HOUR_MS; // a run still open after this long was cut off, not still going
-// Vectorize applies writes asynchronously, so the count it reports trails a burst of saves by minutes. A gap is only worth a flag once the
-// last write is older than this, and only when it is more than a sliver of the index (a few vectors, or this share of it).
-const INDEX_SETTLE_MS = HOUR_MS;
-const INDEX_DRIFT_SHARE = 0.002;
-const INDEX_DRIFT_MIN = 5;
 
 /** A time span as a short phrase, such as "7 hours" or "3 days". */
 export function span(ms) {
@@ -34,7 +29,6 @@ const refusals = (reasons) => REFUSAL_REASONS.reduce((n, r) => n + (reasons?.[r]
  * @property {number} unvectorized memories waiting for vectors
  * @property {number | null} vectorCount vectors the index reports
  * @property {number} keysWithVectors search keys that say they have a vector
- * @property {number | null} [lastIndexedAt] when the newest of those keys was written, null when there is none or it is not known
  * @property {{configured: boolean, days_left?: number, warn?: boolean}} token the Access token, warn set by the Worker inside its warning window
  * @property {{capture?: any, model_failures?: any}} stats the counters from /stats
  * @property {number} pending memories waiting for a decision
@@ -78,14 +72,10 @@ export function deriveChecks(f, now) {
     else add("backup", "Backup", "ok", `Newest is ${span(age)} old.`, "#/health");
   }
 
-  // The search index. Waiting memories catch up within minutes, so only a backlog or a mismatch is worth a flag. A mismatch right after
-  // a write is the index catching up, not a loss, so it waits until the writes have been quiet for an hour.
+  // The search index. Waiting memories catch up within minutes, so only a backlog or a mismatch is worth a flag.
   const drift = f.vectorCount === null ? 0 : Math.abs(f.vectorCount - f.keysWithVectors);
-  const sliver = Math.max(INDEX_DRIFT_MIN, Math.ceil(f.keysWithVectors * INDEX_DRIFT_SHARE));
-  const settling = typeof f.lastIndexedAt === "number" && now - f.lastIndexedAt < INDEX_SETTLE_MS;
   if (f.unvectorized > 20) add("index", "Search index", "warn", `${plural(f.unvectorized, "memory", "memories")} still waiting for vectors.`, "#/health");
-  else if (drift > sliver && settling) add("index", "Search index", "ok", `Catching up after a recent save. The index holds ${f.vectorCount} vectors and the database expects ${f.keysWithVectors}.`, "#/health");
-  else if (drift > sliver) add("index", "Search index", "warn", `The index holds ${f.vectorCount} vectors and the database expects ${f.keysWithVectors}.`, "#/health");
+  else if (drift > 2) add("index", "Search index", "warn", `The index holds ${f.vectorCount} vectors and the database expects ${f.keysWithVectors}.`, "#/health");
   else if (f.unvectorized > 0) add("index", "Search index", "ok", `In sync. ${plural(f.unvectorized, "new memory", "new memories")} indexing now.`, "#/health");
   else add("index", "Search index", "ok", f.vectorCount === null ? "Nothing waiting for vectors." : `In sync, ${f.vectorCount} vectors.`, "#/health");
 

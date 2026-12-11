@@ -88,8 +88,7 @@ export async function home(c) {
     env.DB.prepare(`SELECT COUNT(*) AS n FROM memories WHERE ${PENDING_PROPOSALS_SQL}`),
     env.DB.prepare("SELECT content FROM memories WHERE origin = 'profile' AND name = 'profile' AND deleted_at IS NULL AND valid_until IS NULL ORDER BY created_at LIMIT 1"),
     env.DB.prepare("SELECT started_at, finished_at, ok, summary FROM runs WHERE job = 'nightly' ORDER BY id DESC LIMIT 1"),
-    // The newest key write is when the Worker last sent vectors to the index, which the index count trails (see deriveChecks).
-    env.DB.prepare("SELECT COUNT(*) AS n, MAX(created_at) AS last_at FROM memory_keys WHERE vector_id IS NOT NULL"),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM memory_keys WHERE vector_id IS NOT NULL"),
     env.DB.prepare(`SELECT COUNT(*) AS n FROM memory_versions WHERE reason IN (${marks(SYSTEM_REASONS)}) AND created_at >= ?`).bind(...SYSTEM_REASONS, w0),
     // The subjects the system proposed and nobody has answered. The card is joined so a card in the trash does not count.
     env.DB.prepare("SELECT COUNT(*) AS n FROM subjects s JOIN memories m ON m.id = s.id WHERE s.status = 'proposed' AND m.deleted_at IS NULL"),
@@ -116,7 +115,7 @@ export async function home(c) {
   const capsule = await getCapsule(env.DB, now).catch(() => null);
   const token = tokenExpiryInfo(env, now);
   const checks = deriveChecks(
-    { nightly: nightlyRun, backup, unvectorized: base.unvectorized, vectorCount, keysWithVectors: keys.results[0].n, lastIndexedAt: keys.results[0].last_at ?? null, token, stats: base, pending: pending.results[0].n },
+    { nightly: nightlyRun, backup, unvectorized: base.unvectorized, vectorCount, keysWithVectors: keys.results[0].n, token, stats: base, pending: pending.results[0].n },
     at,
   );
   return json({

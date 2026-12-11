@@ -79,23 +79,6 @@ test("the search index warns on a backlog or on a count that drifted, and stays 
   assert.equal(by(deriveChecks(facts({ vectorCount: null }), NOW), "index").state, "ok");
 });
 
-test("the search index count trailing a recent save is not flagged, and a gap that stays after the writes go quiet is", () => {
-  const big = { keysWithVectors: 10_500, vectorCount: 10_470 };
-  // 30 vectors behind, last write 5 minutes ago: the index is catching up
-  const fresh = by(deriveChecks(facts({ ...big, lastIndexedAt: NOW - 5 * 60_000 }), NOW), "index");
-  assert.equal(fresh.state, "ok");
-  assert.match(fresh.detail, /Catching up .* 10470 vectors .* expects 10500/);
-  // the same gap with the last write two hours old does not close by itself, so it is flagged
-  assert.equal(by(deriveChecks(facts({ ...big, lastIndexedAt: NOW - 2 * HOUR }), NOW), "index").state, "warn");
-  // a gap with no known write time is flagged as before
-  assert.equal(by(deriveChecks(facts({ ...big, lastIndexedAt: null }), NOW), "index").state, "warn");
-  // a sliver of the index, the 13 seen after a burst of saves on 2026-12-09, is quiet even when the writes are old
-  for (const gap of [5, 13, 21]) assert.equal(by(deriveChecks(facts({ keysWithVectors: 10_500, vectorCount: 10_500 - gap, lastIndexedAt: NOW - 3 * HOUR }), NOW), "index").state, "ok", `gap ${gap}`);
-  assert.equal(by(deriveChecks(facts({ keysWithVectors: 10_500, vectorCount: 10_500 - 22, lastIndexedAt: NOW - 3 * HOUR }), NOW), "index").state, "warn", "22 is past 0.2 percent of 10500");
-  // a backlog of waiting memories is still flagged straight away
-  assert.equal(by(deriveChecks(facts({ unvectorized: 21, lastIndexedAt: NOW - 60_000 }), NOW), "index").state, "warn");
-});
-
 test("the token warns when the Worker says it is inside its window, and fails once expired", () => {
   const at = (token) => by(deriveChecks(facts({ token }), NOW), "token");
   assert.equal(at({ configured: false }).state, "off");
