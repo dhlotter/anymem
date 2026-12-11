@@ -71,12 +71,15 @@ export async function updateSubject(c) {
 export async function foldSubject(c) {
   const { request, env, now, maxBody, memoryIds } = c;
   const body = await readJson(request, maxBody);
+  if (typeof body.from !== "string" || typeof body.into !== "string") throw badRequest("from and into are the slugs of two subjects.");
   const store = createSubjectStore(env.DB, now);
   const [from, into] = [await store.idOf({ slug: body.from }), await store.idOf({ slug: body.into })];
   if (!from || !into) throw notFound(`No subject ${from ? body.into : body.from}.`);
   memoryIds.push(from, into);
   const { moved, aliases } = await store.fold(from, into);
-  return json({ ok: true, moved, aliases, subject: await store.get(into) });
+  // The fold is committed. A failed read of the result must not tell the caller it failed, or a retry would find FROM retired.
+  const subject = await store.get(into).catch(() => null);
+  return json({ ok: true, moved, aliases, subject });
 }
 
 /**

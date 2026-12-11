@@ -13,7 +13,6 @@ HELP = "print one memory in full"
 
 def register(parser):
     parser.add_argument("id")
-    parser.add_argument("--exact", action="store_true", help="the id is a whole id as the Worker gave it, never a prefix")
     parser.add_argument("--version", type=int, help="the state before change N")
     parser.add_argument("--deleted", action="store_true", help="read it from the trash")
     parser.add_argument("--json", action="store_true")
@@ -24,7 +23,7 @@ def when(ms) -> str:
 
 
 def run(ns):
-    mid = ns.id if ns.exact else skill.resolve(ns.id, ns.deleted)
+    mid = skill.resolve(ns.id, ns.deleted)
     skill.note_ids([mid])
     q = {"id": mid, **({"version": ns.version} if ns.version else {}), **({"deleted": 1} if ns.deleted else {})}
     reply = api.request("GET", "/entry?" + urlencode(q), timeout=30)

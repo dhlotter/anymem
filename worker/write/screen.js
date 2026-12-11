@@ -42,9 +42,6 @@ const STRONG_NAME = /password|passwd|secret|credential/i;
 const B64 = /(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{32,}={0,2}/g;
 const LONG = /(?<![A-Za-z0-9])[A-Za-z0-9]{32,}(?![A-Za-z0-9])/g;
 const COMMIT = /commit\s*[:#]?\s*$/i;
-// A folder or word between slashes: a number, or a word in lower case, Capitalized or ALL CAPS, such as /srv/notes/vault/areas/Vehicles/2021.
-// The same rule as the client redactor's _PATH_PART. A random key almost never splits into parts like these.
-const PATH_PART = /^(?:\d+|[A-Z]?[a-z]+|[A-Z]+)$/;
 
 /** True when the text holds a secret in any of the shapes the client redactor knows. */
 export function findSecret(text) {
@@ -57,11 +54,7 @@ export function findSecret(text) {
   }
   for (const m of text.matchAll(B64)) {
     const s = m[0];
-    if (!((s.includes("+") || s.includes("/")) && /[A-Z]/.test(s) && /[a-z]/.test(s) && /\d/.test(s))) continue;
-    // ponytail: an absolute path (it starts with a slash) whose parts are plain words or numbers. A part that mixes letters and digits,
-    // or changes case inside, still counts, and so does a slash run that does not start with a slash, such as Correct/Horse/2021/Staple.
-    if (s.startsWith("/") && s.split("/").every((part) => !part || PATH_PART.test(part))) continue;
-    return true;
+    if ((s.includes("+") || s.includes("/")) && /[A-Z]/.test(s) && /[a-z]/.test(s) && /\d/.test(s)) return true;
   }
   for (const m of text.matchAll(LONG)) {
     const s = m[0];

@@ -436,6 +436,6 @@ test("the backup finds a cited member that was deprecated, so a settled clash's 
   assert.ok(before > 0, "the card has an earlier brief in its history");
   await app.env.DB.prepare("UPDATE memories SET status = 'deprecated' WHERE id = ?").bind(m).run();
   assert.deepEqual(await clearIneligible(app.env, { now: () => app.clock.t }), [cottage]);
-  assert.equal(await versions(), before + 1, "a deprecation clears the live brief and keeps every earlier one");
+  assert.equal(await versions(), 0, "a deprecation purges the card's brief history, as a trashed member does");
   assert.equal((await app.env.DB.prepare("SELECT COUNT(*) AS n FROM links WHERE source_id = ? AND link_type = 'derived_from'").bind(cottage).first()).n, 0);
 });

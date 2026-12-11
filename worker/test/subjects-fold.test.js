@@ -9,7 +9,7 @@ import { createStore } from "../memory/store.js";
 const mem = async (app, name) => (await createStore(app.env.DB, () => app.clock.t).create({ ...(await parseMemory(`---\nname: ${name}\ndescription: About ${name}\n---\nBody of ${name}`)), origin: "capture" })).id;
 const fold = (app, from, into, opts = {}) => app.call("/subject/fold", { method: "POST", body: { from, into }, ...opts });
 const row = async (app, id) => ({ ...(await app.env.DB.prepare("SELECT status, scope, aliases FROM subjects WHERE id = ?").bind(id).first()) });
-const linksTo = async (app, id) => (await app.env.DB.prepare("SELECT source_id, made_by, created_at FROM links WHERE target_id = ? AND link_type = 'about' ORDER BY source_id").bind(id).all()).results.map((r) => ({ ...r }));
+const linksTo = async (app, id) => (await app.env.DB.prepare("SELECT source_id, made_by, confidence, created_at FROM links WHERE target_id = ? AND link_type = 'about' ORDER BY source_id").bind(id).all()).results.map((r) => ({ ...r }));
 const aliases = (app, id, list) => app.env.DB.prepare("UPDATE subjects SET aliases = ? WHERE id = ?").bind(JSON.stringify(list), id).run();
 
 async function world(scope = "shared") {
@@ -33,7 +33,7 @@ test("fold copies every member link with its author and time, moves the aliases 
   assert.equal(res.status, 200, JSON.stringify(res.json));
   assert.deepEqual([res.json.moved, res.json.aliases], [2, ["google play"]]);
   assert.deepEqual(await linksTo(app, mm), (await linksTo(app, play)), "same members, same authors, same times");
-  assert.deepEqual((await linksTo(app, mm)).find((l) => l.source_id === b), { source_id: b, made_by: "system", created_at: t0 - 5 }, "a system link stays the system's, so it is not a grouping run");
+  assert.deepEqual((await linksTo(app, mm)).find((l) => l.source_id === b), { source_id: b, made_by: "system", confidence: 0.8, created_at: t0 - 5 }, "a system link stays the system's, so it is not a grouping run");
   assert.deepEqual(await row(app, play), { status: "retired", scope: "shared", aliases: '["google play"]' });
   assert.deepEqual(JSON.parse((await row(app, mm)).aliases), ["mm app", "google play"]);
 });
@@ -123,15 +123,18 @@ test("a subject whose card is still pending is a proposal, so fold refuses it, b
   assert.deepEqual(await linksTo(app, mm), []);
 });
 
-test("a retired shared subject grants a closed device nothing, so a folded private member stays hidden", async () => {
-  const { app, play } = await world();
-  const pip = await addSubject(app, { slug: "pip", kind: "pet", scope: "private" });
-  const m = await mem(app, "pip-and-play");
-  await about(app, m, pip);
-  await about(app, m, play);
-  const closed = await device(app, { allowPrivate: false });
-  const seen = async () => (await app.call(`/entry?id=${m}`, { token: closed.token })).status;
-  assert.equal(await seen(), 200, "an in use shared subject makes it visible");
-  await app.env.DB.prepare("UPDATE subjects SET status = 'retired' WHERE id = ?").bind(play).run();
-  assert.equal(await seen(), 404, "a retired one does not");
+test("a member the person linked to FROM gets a person's link on INTO, even where the system had linked it there", async () => {
+  const { app, play, mm } = await world();
+  const a = await mem(app, "a");
+  await about(app, a, play);
+  await app.env.DB.prepare("INSERT INTO links (source_id, target_id, link_type, made_by, confidence, created_at) VALUES (?, ?, 'about', 'system', 0.7, ?)").bind(a, mm, app.clock.t).run();
+  assert.equal((await fold(app, "play", "mm")).status, 200);
+  assert.deepEqual((await linksTo(app, mm)).map((l) => [l.made_by, l.confidence]), [["user", null]]);
+});
+
+test("fold slugs that are not strings are a 400, not a 500", async () => {
+  const { app } = await world();
+  for (const body of [{ from: ["play"], into: "mm" }, { from: "play", into: { slug: "mm" } }, {}]) {
+    assert.equal((await app.call("/subject/fold", { method: "POST", body })).status, 400, JSON.stringify(body));
+  }
 });

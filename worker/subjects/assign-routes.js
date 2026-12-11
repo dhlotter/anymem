@@ -110,6 +110,7 @@ const UNLINKED = `${LIVE} AND origin IN (${ORIGINS.map(() => "?").join(", ")})
     WHERE l.source_id = m.id AND l.link_type = 'about' AND (s.scope = 'private' OR (s.status IN ('active', 'stale') AND card.deleted_at IS NULL)))`;
 export const UNLINKED_PAGE = 200;
 const EXCERPT = 300; // characters of a name, description, project or tag on an unlinked page
+const MAX_TAGS_SHOWN = 20; // tags of one memory on an unlinked page, first by name
 
 // The unlinked cursor carries the window's start with the last row, so a later page reads the same window however long the person
 // took, and is base64url so any id survives being printed and pasted.
@@ -149,7 +150,10 @@ export async function unlinkedPage({ env, url, now, memoryIds }) {
   const tags = new Map(page.map((m) => [m.id, []]));
   if (page.length) {
     // One JSON bind, since D1 takes at most 100 bound parameters and a page holds up to 500 rows.
-    const { results } = await env.DB.prepare(`SELECT memory_id, substr(tag, 1, ${EXCERPT}) AS tag FROM memory_tags WHERE memory_id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(page.map((m) => m.id))).all();
+    const { results } = await env.DB.prepare(
+      `SELECT memory_id, tag FROM (SELECT memory_id, substr(tag, 1, ${EXCERPT}) AS tag, ROW_NUMBER() OVER (PARTITION BY memory_id ORDER BY tag) AS n
+         FROM memory_tags WHERE memory_id IN (SELECT value FROM json_each(?))) WHERE n <= ${MAX_TAGS_SHOWN}`,
+    ).bind(JSON.stringify(page.map((m) => m.id))).all();
     for (const r of results) tags.get(r.memory_id)?.push(r.tag);
   }
   const memories = page.map((m) => ({ id: m.id, name: m.name, description: m.description, project: m.project, tags: tags.get(m.id).sort(), created_at: m.created_at }));

@@ -294,7 +294,7 @@ def _fold(ns) -> int:
         if err.status in (400, 409):
             return _refuse(err.message)
         raise
-    new = [str(a) for a in res.get("aliases") or []]
+    new = [_one_line(a) for a in res.get("aliases") or []]
     print(f"linked {int(res.get('moved') or 0)} to {ns.target}")
     print(f"retired {ns.source}" + (f", aliases moved: {', '.join(new)}" if new else "") + f". Its name was not made an alias, add it with alias if it is specific enough.")
     return 0

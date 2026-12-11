@@ -50,8 +50,8 @@ def say(res: dict) -> None:
     if isinstance(res.get("kept_both"), dict):
         k = res["kept_both"]
         old = k.get("id")
-        # Exact, quoted and after --, since an imported id can be short, hold spaces or start with a dash, and the agent copies these as they are.
-        qo, qm = "--exact -- " + shlex.quote(str(old)), "--exact -- " + shlex.quote(str(mid))
+        # Quoted and after --, since an imported id can hold spaces or start with a dash, and the agent copies these as they are.
+        qo, qm = "-- " + shlex.quote(str(old)), "-- " + shlex.quote(str(mid))
         # The Worker saw a possible clash and kept both, so both are recalled until the person picks. The judging is the person's, in session.
         print(f"Possible clash: the older memory {old} may say something different, and both stay live ({k.get('reason')}). Do not retry. "
               f"Show the person the clashing line of each (get.py {qo}) and ask which is right. If the new one, status.py {qo} deprecated. "

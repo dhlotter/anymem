@@ -66,8 +66,7 @@ async function blank(env, { now, store }, card, why, ids) {
       env.DB.prepare("DELETE FROM memory_keys WHERE memory_id = ? AND key_type = 'question'").bind(card.id),
       env.DB.prepare("DELETE FROM memory_fts WHERE memory_id = ?").bind(card.id),
       env.DB.prepare(FTS_INSERT).bind(card.id),
-      // A card cleared only because a cited memory was deprecated holds nothing that must not be read, so its history stays.
-      ...(card.purge === 0 ? [] : [env.DB.prepare("DELETE FROM memory_versions WHERE memory_id = ? AND TRIM(COALESCE(json_extract(snapshot, '$.body'), '')) <> ''").bind(card.id)]),
+      env.DB.prepare("DELETE FROM memory_versions WHERE memory_id = ? AND TRIM(COALESCE(json_extract(snapshot, '$.body'), '')) <> ''").bind(card.id),
       // A retired subject keeps its status, and the change time only moves when the status does, as everywhere else.
       env.DB
         .prepare(
@@ -161,7 +160,7 @@ export async function clearBeforeLink(env, { source, target, now, ctx }) {
   return isPrivate;
 }
 
-// A cited memory that is gone, trashed, closed or (for a shared card) private, which purges the card's history. extra widens the test.
+// A cited memory that is gone, trashed, closed or (for a shared card) private. extra widens the test.
 const GONE = (extra) => `EXISTS (SELECT 1 FROM links l LEFT JOIN memories m ON m.id = l.target_id
   WHERE l.source_id = s.id AND l.link_type = 'derived_from'
     AND (${extra === "1" ? "" : `${extra} OR `}m.id IS NULL OR m.deleted_at IS NOT NULL OR m.valid_until IS NOT NULL OR (s.scope <> 'private' AND ${IN_PRIVATE("m.id")})))`;
@@ -179,7 +178,7 @@ const GONE = (extra) => `EXISTS (SELECT 1 FROM links l LEFT JOIN memories m ON m
 export async function clearIneligible(env, { now, room, only, ctx, limit = MAX_CLEARS, strict = false }) {
   const { results } = await env.DB
     .prepare(
-      `SELECT s.id, s.slug, c.description, c.content, ${QUESTION_VECTORS("s.id")} AS qvec, ${GONE("1")} AS purge FROM subjects s JOIN memories c ON c.id = s.id
+      `SELECT s.id, s.slug, c.description, c.content, ${QUESTION_VECTORS("s.id")} AS qvec FROM subjects s JOIN memories c ON c.id = s.id
        WHERE ${only ? "s.id = ? AND " : ""}(${GONE("1")} OR ${GONE("m.status = 'deprecated'")})
        ORDER BY s.id LIMIT ?`,
     )

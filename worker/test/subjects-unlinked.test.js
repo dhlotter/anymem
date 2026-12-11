@@ -186,3 +186,10 @@ test("a page carries excerpts, not whole fields, so an imported memory with huge
   assert.equal(res.json.memories[0].description.length, 300);
   assert.equal(res.json.memories[0].tags[0].length, 300);
 });
+
+test("a page shows at most 20 tags of one memory", async () => {
+  const app = await createApp();
+  await mem(app, "many-tags", { tags: Array.from({ length: 25 }, (_, i) => `t${String(i).padStart(2, "0")}`) });
+  const res = await app.call(PATH);
+  assert.equal(res.json.memories[0].tags.length, 20);
+});
