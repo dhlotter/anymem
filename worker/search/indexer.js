@@ -50,7 +50,9 @@ async function pass(env, ids, now, room) {
   const texts = plans.flatMap((p) => (p.live ? p.keys.map((k) => k.text) : []));
   // A caller with a budget gets nothing done rather than a pass that does not fit: the embedding and upsert calls the keys need,
   // one swap per memory, the delete and the clear. A restored memory can carry hundreds of keys, so this is counted, not assumed.
-  if (!room(Math.ceil(texts.length / EMBED_BATCH) + Math.ceil(texts.length / UPSERT_BATCH) + plans.length + 2)) return { changed: [], refused: [], deferred: memories.map((m) => m.id) };
+  // The cleanup is the deletes, at most every vector this pass writes and every old key, and the one clear.
+  const cleanup = Math.max(1, Math.ceil((texts.length + oldKeys.length) / UPSERT_BATCH)) + 1;
+  if (!room(Math.ceil(texts.length / EMBED_BATCH) + Math.ceil(texts.length / UPSERT_BATCH) + plans.length + cleanup)) return { changed: [], refused: [], deferred: memories.map((m) => m.id) };
   const vectors = await embedTexts(env.AI, texts);
   let at = 0;
   const items = [];
@@ -71,7 +73,7 @@ async function pass(env, ids, now, room) {
       const owners = new Set(batch.map((v) => v.metadata.memory_id));
       // A caller with a budget (the nightly briefs step) gets the batch error when the retries, a describe for each, and the
       // swaps and cleanup after them would not fit. Nothing is saved yet, so every memory stays marked as needing work.
-      if (!room(2 * owners.size + plans.length + 2)) throw err;
+      if (!room(2 * owners.size + plans.length + cleanup)) throw err;
       for (const id of owners) {
         try {
           await env.VECTORIZE.upsert(batch.filter((v) => v.metadata.memory_id === id));
@@ -87,6 +89,7 @@ async function pass(env, ids, now, room) {
 
   const stale = [];
   const changed = [];
+  const cleaned = []; // [id, updated_at] of each saved memory that drops keys, so a newer edit that brought one back is caught
   try {
     for (const { m, keys } of plans) {
       if (refused.has(m.id)) continue;
@@ -111,10 +114,12 @@ async function pass(env, ids, now, room) {
         continue;
       }
       const wanted = new Set(keys.map((k) => k.vector_id));
+      const before = stale.length;
       for (const k of oldKeys.filter((o) => o.memory_id === m.id)) {
         const id = vectorId(m.id, k.key_type, k.position);
         if (!wanted.has(id) && vectorIdFits(id)) stale.push(id);
       }
+      if (stale.length > before) cleaned.push([m.id, m.updated_at]);
     }
   } finally {
     // The deletes and the clear run however the swaps ended. A memory already found to have changed keeps no ids that may name
@@ -122,7 +127,14 @@ async function pass(env, ids, now, room) {
     try {
       for (const batch of slices(stale, UPSERT_BATCH)) await env.VECTORIZE.deleteByIds(batch);
     } finally {
-      if (changed.length) await env.DB.prepare("UPDATE memory_keys SET vector_id = NULL WHERE memory_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(changed)).run();
+      // A saved memory whose text moved on since this pass may have put a dropped key back, under the same id the delete just
+      // removed, so it is cleared too and indexed again.
+      if (changed.length || cleaned.length) {
+        await env.DB.prepare(
+          `UPDATE memory_keys SET vector_id = NULL WHERE memory_id IN (SELECT value FROM json_each(?))
+           OR memory_id IN (SELECT m.id FROM memories m, json_each(?) j WHERE m.id = json_extract(j.value, '$[0]') AND m.updated_at <> json_extract(j.value, '$[1]'))`,
+        ).bind(JSON.stringify(changed), JSON.stringify(cleaned)).run();
+      }
     }
   }
   return { changed, refused: [...refused], deferred: [] };
