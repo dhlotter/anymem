@@ -240,11 +240,16 @@ def _unlinked(ns) -> int:
     return 0
 
 
-def _link_all(card: str, ids) -> "tuple[int, int, list]":
+def _link_all(card: str, ids, scope: "str | None" = None) -> "tuple[int, int, list]":
+    """Link each memory to the card. With scope (fold) the ids are the server's own, sent as they are, never read as a prefix a
+    short imported id could share with another memory, and each link holds only while the card still has that scope."""
     made, had, failed = 0, 0, []
     for mid in ids:
+        body = {"source_id": mid if scope else skill.resolve(mid), "target_id": card, "type": "about"}
+        if scope:
+            body["target_scope"] = scope
         try:
-            created = api.request("POST", "/link", {"source_id": skill.resolve(mid), "target_id": card, "type": "about"}, timeout=30).get("created")
+            created = api.request("POST", "/link", body, timeout=30).get("created")
         except api.ApiError as err:
             failed.append(f"{mid} ({err.message})")
             continue
@@ -303,7 +308,7 @@ def _fold(ns) -> int:
     new = [a for a in (str(x) for x in src.get("aliases") or []) if a not in have]
     if len(have) + len(new) > MAX_ALIASES:
         return _refuse(f"{ns.target} would have {len(have) + len(new)} aliases and a subject takes at most {MAX_ALIASES}. Remove some first.")
-    code = _report(ns.target, *_link_all(dst["id"], members))
+    code = _report(ns.target, *_link_all(dst["id"], members, scope=dst.get("scope")))
     if code:
         return _refuse(f"{ns.source} was not retired, because some members did not move. Run fold again.")
     if new:

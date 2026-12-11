@@ -367,7 +367,8 @@ check("a link that exists is counted, not made again", rc == 0 and out.strip() =
 rc, out, err = run("subject", "link", "nobody", ID)
 check("link to a slug with no subject is a plain error", rc == 1 and "No such subject" in err and "Traceback" not in err)
 rc, out, err = run("subject", "fold", "play", "mm")
-check("fold links every member to INTO", sorted(r[2]["source_id"] for r in srv.requests if r[1] == "/link") == sorted([ID, ID2]) and all(r[2]["target_id"] == "card-mm-0000-0000-0000-000000000000" for r in srv.requests if r[1] == "/link"))
+check("fold links every member to INTO, guarded on INTO's scope", sorted(r[2]["source_id"] for r in srv.requests if r[1] == "/link") == sorted([ID, ID2])
+      and all(r[2]["target_id"] == "card-mm-0000-0000-0000-000000000000" and r[2]["target_scope"] == "shared" for r in srv.requests if r[1] == "/link"))
 check("fold moves the aliases, not the name, and retires FROM", rc == 0 and {"slug": "mm", "aliases": ["mm app", "google play"]} in [r[2] for r in srv.requests if r[1] == "/subject/update"]
       and last()[2] == {"slug": "play", "status": "retired"} and "retired play, aliases moved: google play" in out and "Its name play was not made an alias" in out)
 rc, out, err = run("subject", "fold", "pip", "mm")
@@ -400,6 +401,11 @@ srv.replies["GET /subject"] = (200, {"ok": True, "subject": {"id": "card-huge-00
 srv.requests.clear()
 rc, out, err = run("subject", "fold", "huge", "mm")
 check("fold refuses a subject with more members than it can read, before any link", rc == 2 and "cannot be folded whole" in err and not any(r[1] == "/link" for r in srv.requests))
+srv.replies["GET /subject"] = (200, {"ok": True, "subject": {"id": "card-tiny-0000-0000-0000-000000000000", "slug": "tiny", "status": "active", "scope": "shared", "aliases": [], "member_count": 1, "members": [{"id": ID[:8]}]}})
+srv.requests.clear()
+rc, out, err = run("subject", "fold", "tiny", "mm")
+check("fold sends a short imported member id as the server gave it, never as a prefix", [r[2]["source_id"] for r in srv.requests if r[1] == "/link"] == [ID[:8]]
+      and not any(r[1].startswith("/list") for r in srv.requests))
 srv.replies.pop("GET /subject")
 rc, out, err = run("subject", "--help")
 check("the help names accept and dismiss as the person's clicks", "accept" in out and "dismiss" in out and "never run by the agent" in out)

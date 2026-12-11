@@ -184,7 +184,8 @@ export async function history({ env, url, now, memoryIds, actor }) {
   return json({ ok: true, id, versions });
 }
 
-/** POST /link {source_id, target_id, type}. The type is one of LINK_TYPES, and the two the system writes are refused. */
+/** POST /link {source_id, target_id, type, target_scope?}. The type is one of LINK_TYPES, and the two the system writes are refused.
+ * With target_scope the link is made only while the target subject has that scope, else 409 scope_changed. */
 export async function link(c) {
   const { request, env, now, maxBody, memoryIds } = c;
   const body = await readJson(request, maxBody);
@@ -199,7 +200,9 @@ export async function link(c) {
   // A memory that joins a private subject may no longer feed a brief that every device can read. The shared briefs that cite it are blanked
   // before the link is stored (a failure stops the link), and once more after it, for a brief that was built in between.
   const toPrivate = type === "about" && (await clearBeforeLink(env, { source, target, now, ctx: c.ctx }));
-  const { created } = await createStore(env.DB, now).link(source, target, type);
+  const targetScope = body.target_scope === undefined || body.target_scope === null ? null : String(body.target_scope);
+  const { created, scopeChanged } = await createStore(env.DB, now).link(source, target, type, { targetScope });
+  if (scopeChanged) throw new HttpError(409, "scope_changed", `The subject is no longer ${targetScope}, so the link was not made.`);
   if (toPrivate) await clearCiting(env, { ids: [source], now, ctx: c.ctx, sharedOnly: true, why: "member.private", strict: true });
   return json({ ok: true, created });
 }
