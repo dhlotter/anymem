@@ -85,7 +85,11 @@ test("a good brief is saved as a new version of the card, with derived_from link
   const before = (await row(app, card)).content;
   app.clock.t += 1000;
   const { out } = await run(app);
-  assert.deepEqual(out, { candidates: 1, built: 1, stale: 0, failed: 0, conflicts: 0, retired: 0, cleared: 0, pinned: 0, remaining: 0 });
+  assert.deepEqual(out, { candidates: 1, built: 1, stale: 0, failed: 0, conflicts: 0, retired: 0, cleared: 0, pinned: 0, remaining: 0, indexed: 1 });
+  // the step indexes the card it saved, so no key is left without its vector until the next night
+  const keys = await rows(app, "SELECT vector_id FROM memory_keys WHERE memory_id = ?", card);
+  assert.ok(keys.length && keys.every((k) => k.vector_id), "every key of the card has its vector");
+  assert.equal((await app.env.VECTORIZE.describe()).vectorCount, (await rows(app, "SELECT vector_id FROM memory_keys WHERE vector_id IS NOT NULL")).length, "the index matches the key rows");
   const after = await row(app, card);
   assert.match(after.content, /^---\nname: pip\ndescription: pet card for Pip\n---\n\nNow\n- /);
   assert.match(after.body, /^Now\n- /);
@@ -118,14 +122,15 @@ test("a subject whose members have not changed is left alone, a changed member m
   const { card, ids } = await subject(app, "pip", ["Pip weighs 12 kilos."]);
   model(app);
   assert.equal((await run(app)).out.built, 1);
-  const calls = app.env.AI.calls.length;
+  const modelCalls = () => app.env.AI.calls.filter((c) => c.model === SMALL_MODEL).length;
+  const calls = modelCalls();
   app.clock.t += DAY;
   assert.deepEqual((await run(app)).out, { candidates: 0, built: 0, stale: 0, failed: 0, conflicts: 0, retired: 0, cleared: 0, pinned: 0, remaining: 0 });
-  assert.equal(app.env.AI.calls.length, calls, "no model call when nothing changed");
+  assert.equal(modelCalls(), calls, "no model call when nothing changed");
   await storeOf(app).update({ id: ids[0], content: note("pip-note-0", "A sample.", "Pip weighs 13 kilos.") });
   app.clock.t += DAY;
   assert.equal((await run(app)).out.built, 1);
-  assert.equal(app.env.AI.calls.length, calls + 1);
+  assert.equal(modelCalls(), calls + 1);
   assert.match((await row(app, card)).body, /13 kilos/);
   // a new member also counts
   const extra = await seed(app, { name: "pip-extra", text: "Pip is a beagle.", origin: "capture" });
@@ -436,8 +441,9 @@ test("at most 8 builds a night, and the rest wait for the next night", async () 
   const first = await run(app);
   assert.equal(MAX_BUILDS, 8);
   assert.deepEqual([first.out.candidates, first.out.built, first.out.remaining], [10, 8, 2]);
-  assert.equal(first.spent, 1 + 2 + 8 * 4);
-  assert.ok(first.spent <= 40, `a night with 8 builds used ${first.spent} subrequests`);
+  // 8 builds, then the 8 cards indexed: one batch each plus 4 (two reads, the embedding, the upsert).
+  assert.equal(first.spent, 1 + 2 + 8 * 4 + 8 + 4);
+  assert.equal(first.out.indexed, 8);
   app.clock.t += DAY;
   const second = await run(app);
   assert.deepEqual([second.out.candidates, second.out.built, second.out.remaining], [2, 2, 0]);
@@ -448,28 +454,34 @@ test("the step stops when the subrequest budget says no, and never goes over it"
   for (let i = 0; i < 10; i++) await subject(app, `thing${i}`, [`Thing ${i} is here.`], { kind: "topic" });
   model(app);
   // The step leaves merge the 15 it needs to run at all, so a budget of 40 gives it 25: one read for text that must go, two reads, then builds.
+  // Each build also reserves its indexing (1) and the indexing's fixed part (5) once, so 25 holds 3 builds and their indexing.
   const small = await run(app, { subrequests: 40 });
   assert.ok(small.spent <= 25, `spent ${small.spent}`);
-  assert.equal(small.out.built, 5);
-  assert.equal(small.out.remaining, 5);
+  assert.equal(small.out.built, 3);
+  assert.equal(small.out.indexed, 3);
+  assert.equal(small.out.remaining, 7);
   const tight = await world();
   await subject(tight, "pip", ["Pip weighs 12 kilos."]);
   model(tight);
   const none = await run(tight, { subrequests: 21 });
   assert.deepEqual(none, { out: { candidates: 0, built: 0, stale: 0, failed: 0, conflicts: 0, retired: 0, cleared: 0, pinned: 0, remaining: 0, skipped: "budget" }, spent: 1 });
   assert.equal(tight.env.AI.calls.length, 0);
-  const exact = await run(tight, { subrequests: 22 });
+  // One build needs 4, its indexing 1 and the indexing's fixed part 5 on top of the 3 already spent, so 13 of share and 28 in all.
+  const short = await run(tight, { subrequests: 27 });
+  assert.equal(short.out.built, 0);
+  const exact = await run(tight, { subrequests: 28 });
   assert.equal(exact.out.built, 1);
-  assert.equal(exact.spent, 7);
+  assert.equal(exact.out.indexed, 1);
+  assert.equal(exact.spent, 1 + 2 + 4 + 1 + 4);
 });
 
-test("a build costs 4 subrequests, a failed one 3, and a night with nothing to do costs 1", async () => {
+test("a build costs 4 subrequests and its indexing 1 plus 4, a failed one 3, and a night with nothing to do costs 1", async () => {
   const app = await world();
   const { card } = await subject(app, "pip", ["Pip weighs 12 kilos."]);
   model(app);
   const one = await run(app);
   assert.equal(one.out.built, 1);
-  assert.equal(one.spent, 1 + 2 + 4, "the look for text that must go, two reads, then the model, a fresh read of the members, the card read and one batch");
+  assert.equal(one.spent, 1 + 2 + 4 + 1 + 4, "the look for text that must go, two reads, then the model, a fresh read of the members, the card read and one batch, then the indexing");
   app.clock.t += DAY;
   const idle = await run(app);
   assert.equal(idle.spent, 1 + 1, "the look for text that must go, and one batch of reads");
@@ -487,7 +499,7 @@ test("a build costs 4 subrequests, a failed one 3, and a night with nothing to d
   const changed = await run(app);
   assert.equal(changed.out.cleared, 0);
   assert.equal(changed.out.built, 2, "Pip and the stale Corolla");
-  assert.equal(changed.spent, 1 + 2 + 2 * 4);
+  assert.equal(changed.spent, 1 + 2 + 2 * 4 + 2 + 4);
 });
 
 test("the oldest brief goes first, a subject never built before all, and a stale subject after the healthy ones", async () => {
@@ -502,8 +514,9 @@ test("the oldest brief goes first, a subject never built before all, and a stale
   await set("aa", null);
   await set("cc", 200);
   model(app);
-  // Room for exactly three builds: the step keeps 15 for merge, and spends 1 on the look for text that must go and 2 on reads.
-  const { out } = await run(app, { subrequests: 30 });
+  // Room for exactly three builds and their indexing: the step keeps 15 for merge, spends 1 on the look for text that must go and 2 on
+  // reads, and three builds reserve 3 * (4 + 1) + 5.
+  const { out } = await run(app, { subrequests: 38 });
   assert.equal(out.built, 3);
   assert.deepEqual(app.prompts.map(subjectOf), ["Aa", "Bb", "Cc"]);
 });
