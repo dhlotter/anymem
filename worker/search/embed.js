@@ -2,7 +2,7 @@
 
 export const EMBEDDING_MODEL = "@cf/baai/bge-small-en-v1.5";
 export const DIMENSIONS = 384;
-const BATCH = 50;
+export const BATCH = 50;
 
 /**
  * Embed texts in batches of 50. The order of the result matches the order of the input.

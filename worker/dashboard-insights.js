@@ -372,10 +372,11 @@ export function stepView(name, v) {
   if (v.error) return { name: label, state: "failed", headline: String(v.error).slice(0, 160) };
   if (v.refused) return { name: label, state: "refused", headline: refusal(name, v.refused) };
   if (v.skipped) return { name: label, state: "skipped", headline: String(v.skipped).slice(0, 120) };
-  const skip = new Set(["subrequests", "ms"]);
+  const skip = new Set(["subrequests", "ms", "more"]);
   const parts = Object.entries(v)
-    .filter(([k, x]) => !skip.has(k) && typeof x === "number")
-    .map(([k, x]) => `${k.replace(/_/g, " ")} ${x}`);
+    .filter(([k, x]) => !skip.has(k) && (typeof x === "number" || x === true))
+    // A true flag (such as index_failed) is shown by its name, so a partial failure is seen beside the counts.
+    .map(([k, x]) => (x === true ? k.replace(/_/g, " ") : `${k.replace(/_/g, " ")} ${x}`));
   return { name: label, state: "ok", headline: parts.join(", "), more: v.more === true, ms: n0(v.ms), subrequests: n0(v.subrequests) };
 }
 
