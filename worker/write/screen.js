@@ -58,8 +58,9 @@ export function findSecret(text) {
   for (const m of text.matchAll(B64)) {
     const s = m[0];
     if (!((s.includes("+") || s.includes("/")) && /[A-Z]/.test(s) && /[a-z]/.test(s) && /\d/.test(s))) continue;
-    // ponytail: a path whose parts are plain words or numbers. A part that mixes letters and digits, or changes case inside, still counts.
-    if (s.split("/").every((part) => !part || PATH_PART.test(part))) continue;
+    // ponytail: an absolute path (it starts with a slash) whose parts are plain words or numbers. A part that mixes letters and digits,
+    // or changes case inside, still counts, and so does a slash run that does not start with a slash, such as Correct/Horse/2021/Staple.
+    if (s.startsWith("/") && s.split("/").every((part) => !part || PATH_PART.test(part))) continue;
     return true;
   }
   for (const m of text.matchAll(LONG)) {

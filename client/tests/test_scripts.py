@@ -122,6 +122,9 @@ srv.replies["POST /capture"] = (200, {"ok": True, "id": ID, "status": "active", 
 rc, out, err = run("remember", "x y z")
 check("kept_both raises the clash: both ids, ask the person, how to settle it, not to retry", "Possible clash" in out and "pinned" in out and "Do not retry" in out
       and f"get.py {ID2}" in out and f"status.py {ID2} deprecated" in out and f"status.py {ID} deprecated" in out and "ask which is right" in out)
+srv.replies["POST /capture"] = (200, {"ok": True, "id": ID, "status": "active", "kept_both": {"id": "imported note 7", "reason": "pinned"}})
+rc, out, err = run("remember", "x y z")
+check("an imported id with spaces is quoted in the clash commands", "get.py 'imported note 7'" in out and "status.py 'imported note 7' deprecated" in out)
 srv.replies["POST /capture"] = (200, {"ok": True, "id": ID, "status": "canonical", "updated": True})
 rc, out, err = run("remember", "x y z")
 check("an in place update is said", "updated in place" in out)

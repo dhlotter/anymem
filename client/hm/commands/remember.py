@@ -2,6 +2,7 @@
 an older memory the new one clearly contradicts, and this prints which of those happened."""
 from __future__ import annotations
 
+import shlex
 import sys
 
 from hm import api, audit, private, skill
@@ -49,10 +50,12 @@ def say(res: dict) -> None:
     if isinstance(res.get("kept_both"), dict):
         k = res["kept_both"]
         old = k.get("id")
+        # Quoted, since an imported id can hold spaces and the agent copies these commands as they are.
+        qo, qm = shlex.quote(str(old)), shlex.quote(str(mid))
         # The Worker saw a possible clash and kept both, so both are recalled until the person picks. The judging is the person's, in session.
         print(f"Possible clash: the older memory {old} may say something different, and both stay live ({k.get('reason')}). Do not retry. "
-              f"Show the person the clashing line of each (get.py {old}) and ask which is right. If the new one, status.py {old} deprecated. "
-              f"If the old one, status.py {mid} deprecated. If both are true, leave them.")
+              f"Show the person the clashing line of each (get.py {qo}) and ask which is right. If the new one, status.py {qo} deprecated. "
+              f"If the old one, status.py {qm} deprecated. If both are true, leave them.")
 
 
 def run(ns):

@@ -104,8 +104,9 @@ def redact(text: str) -> "tuple[str, int, list]":
         s = m.group(0)
         if not (("+" in s or "/" in s) and _UPPER.search(s) and _LOWER.search(s) and _DIGIT.search(s)):
             return s
-        if all(not part or _PATH_PART.fullmatch(part) for part in s.split("/")):
-            # ponytail: a path whose parts are plain words or numbers. A part that mixes letters and digits, or changes case inside, still counts.
+        if s.startswith("/") and all(not part or _PATH_PART.fullmatch(part) for part in s.split("/")):
+            # ponytail: an absolute path whose parts are plain words or numbers. A part that mixes letters and digits, or changes case
+            # inside, still counts, and so does a slash run that does not start with a slash.
             return s
         bump("long_token")
         return _marker("long_token")

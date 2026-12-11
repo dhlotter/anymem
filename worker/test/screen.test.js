@@ -28,6 +28,7 @@ const secrets = {
   "a slash run with a part mixing letters and digits": "/srv/notes/vault/areas/Ab3dE5fG7h/2017",
   "a secret whose digits sit in their own slash part": "abcDEFghiJKLmnoPQR/1234567/MNOpqrSTUvwxYZ", // gitleaks:allow, made up
   "another secret split at slashes": "mXhbqSyQ/oqCDJoBV/oGJZyRHuyfPPedcWsShm/3", // gitleaks:allow, made up
+  "a passphrase of plain words and numbers split at slashes, with no leading slash": "key Correct/Horse/Battery/Staple/2021/Blue end",
 };
 
 test("secret shapes from the client redactor are found", () => {

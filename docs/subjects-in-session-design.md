@@ -49,7 +49,7 @@ A new section of the anymem skill, run when you ask ("group my memories", "anyme
    - `subject.py fold FROM INTO` moves the members and the aliases, and retires FROM.
 6. **Finish with the backfill.** `scripts/subjects-replay.mjs --apply` links older memories that name the new aliases, so a new subject fills from the whole store, not only from what the agent read.
 
-The links the agent makes are person links, not system links. The privacy rule is the same as for any link: a memory linked to a private subject stays hidden from a closed device.
+The links the agent makes are person links, not system links. The privacy rule is the same as for any link: a memory linked to a private subject stays hidden from a closed device, unless it also has a link to a shared subject. Linking to a private subject sheds the system's links to shared subjects, but a shared link a person made stays, so grouping is not a privacy control on its own. Check a memory's links (`links.py ID`) before relying on it.
 
 ### 3. No nesting
 
@@ -57,7 +57,7 @@ A subject does not hold other subjects. Where two belong together, fold one into
 
 ### 4. The Subjects screen hides retired subjects
 
-The Status filter starts at "everything but retired", so the screen shows active, stale and any waiting subjects. Retired stays one choice away. With proposals off, the "waiting for you" count is 0 and the line goes away.
+The Status filter starts at "everything but retired", so the screen shows active, stale and any waiting subjects. Retired stays one choice away. Turning proposals off stops new ones, but proposals already waiting stay in the count and the list until each is accepted or dismissed.
 
 ## What stays the same
 
