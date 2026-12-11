@@ -16,9 +16,10 @@ export const SEES_PRIVATE_SQL = "EXISTS (SELECT 1 FROM devices WHERE id = ? AND 
 // pending. A closed device never sees one (not the card, not the links to it), and a link to one never counts as a shared link, so it
 // cannot un-hide a memory that also belongs to a private subject. A proposal is always scope shared, so scope alone would not hide it.
 const PROPOSAL = (t) => `(${t}.status = 'proposed' OR EXISTS (SELECT 1 FROM memories pc WHERE pc.id = ${t}.id AND pc.status = 'pending'))`;
-// The memory is the card of a private subject or of a proposal, or it has an about link to a private subject and none to a shared one.
+// The memory is the card of a private subject or of a proposal, or it has an about link to a private subject and none to a shared one
+// in use. A retired shared subject grants nothing (a fold retires one and keeps its links as history), while a retired private one still hides.
 const ABOUT = (col, cond) => `EXISTS (SELECT 1 FROM links l JOIN subjects s ON s.id = l.target_id WHERE l.source_id = ${col} AND l.link_type = 'about' AND ${cond})`;
-const HIDDEN_FOR = (col) => `NOT ${SEES_PRIVATE_SQL} AND (EXISTS (SELECT 1 FROM subjects c WHERE c.id = ${col} AND (c.scope = 'private' OR ${PROPOSAL("c")})) OR (${ABOUT(col, "s.scope = 'private'")} AND NOT ${ABOUT(col, `s.scope <> 'private' AND NOT ${PROPOSAL("s")}`)}))`;
+const HIDDEN_FOR = (col) => `NOT ${SEES_PRIVATE_SQL} AND (EXISTS (SELECT 1 FROM subjects c WHERE c.id = ${col} AND (c.scope = 'private' OR ${PROPOSAL("c")})) OR (${ABOUT(col, "s.scope = 'private'")} AND NOT ${ABOUT(col, `s.scope <> 'private' AND s.status IN ('active', 'stale') AND NOT ${PROPOSAL("s")}`)}))`;
 const HIDDEN_SQL = `SELECT j.value AS id FROM json_each(?) j WHERE ${HIDDEN_FOR("j.value")}`;
 
 /**

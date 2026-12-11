@@ -105,3 +105,33 @@ test("a device token may not fold", async () => {
   const d = await device(app, { allowPrivate: true });
   assert.equal((await fold(app, "play", "mm", { token: d.token })).status, 403);
 });
+
+test("a subject whose card is still pending is a proposal, so fold refuses it, before the read and inside the batch", async () => {
+  const { app, play, mm } = await world();
+  await about(app, await mem(app, "p"), play);
+  await app.env.DB.prepare("UPDATE memories SET status = 'pending' WHERE id = ?").bind(play).run();
+  const res = await fold(app, "play", "mm");
+  assert.deepEqual([res.status, res.json.code], [409, "not_in_use"]);
+  await app.env.DB.prepare("UPDATE memories SET status = 'active' WHERE id = ?").bind(play).run();
+  const realBatch = app.env.DB.batch.bind(app.env.DB);
+  app.env.DB.batch = async (statements) => {
+    app.env.DB.batch = realBatch;
+    await app.env.DB.prepare("UPDATE memories SET status = 'pending' WHERE id = ?").bind(play).run();
+    return realBatch(statements);
+  };
+  assert.equal((await fold(app, "play", "mm")).status, 409);
+  assert.deepEqual(await linksTo(app, mm), []);
+});
+
+test("a retired shared subject grants a closed device nothing, so a folded private member stays hidden", async () => {
+  const { app, play } = await world();
+  const pip = await addSubject(app, { slug: "pip", kind: "pet", scope: "private" });
+  const m = await mem(app, "pip-and-play");
+  await about(app, m, pip);
+  await about(app, m, play);
+  const closed = await device(app, { allowPrivate: false });
+  const seen = async () => (await app.call(`/entry?id=${m}`, { token: closed.token })).status;
+  assert.equal(await seen(), 200, "an in use shared subject makes it visible");
+  await app.env.DB.prepare("UPDATE subjects SET status = 'retired' WHERE id = ?").bind(play).run();
+  assert.equal(await seen(), 404, "a retired one does not");
+});

@@ -300,8 +300,11 @@ export function createSubjectStore(db, now = Date.now) {
       if (fromId === intoId) throw badRequest("FROM and INTO are the same subject.", "same_subject");
       const [from, into] = [await row("id", fromId), await row("id", intoId)];
       if (!from || !into) throw notFound("No subject with that id or slug.");
+      // A card still pending is a proposal whatever its row says, and links to a proposal never count as shared (subjects/private.js),
+      // so copying them onto a real subject would show members a closed device may not see.
+      const pending = (await db.prepare("SELECT id FROM memories WHERE id IN (?, ?) AND status = 'pending'").bind(fromId, intoId).all()).results.map((r) => r.id);
       for (const s of [from, into]) {
-        if (!["active", "stale"].includes(s.status)) throw conflict(`${s.slug} is ${s.status}, not in use. Accept or bring it back first.`, "not_in_use");
+        if (!["active", "stale"].includes(s.status) || pending.includes(s.id)) throw conflict(`${s.slug} is ${pending.includes(s.id) ? "a proposal" : s.status}, not in use. Accept or bring it back first.`, "not_in_use");
       }
       // A shared subject that took in a private one's members would show them to every device.
       if (from.scope !== into.scope) throw conflict(`${from.slug} is ${from.scope} and ${into.slug} is ${into.scope}. Make their scopes match first.`, "scope_mismatch");
@@ -311,7 +314,11 @@ export function createSubjectStore(db, now = Date.now) {
       if (have.length + moved.length > MAX_ALIASES) throw badRequest(`${into.slug} would have ${have.length + moved.length} aliases and a subject takes at most ${MAX_ALIASES}. Remove some first.`, "bad_alias");
       const at = now();
       // A row that changed since it was read gets a NULL kind, which the NOT NULL constraint refuses, so the batch rolls back.
-      const still = (s) => db.prepare("UPDATE subjects SET kind = CASE WHEN scope = ? AND status IN ('active', 'stale') AND aliases = ? THEN kind ELSE NULL END WHERE id = ?").bind(s.scope, s.aliases, s.id);
+      const still = (s) =>
+        db.prepare(
+          `UPDATE subjects SET kind = CASE WHEN scope = ? AND status IN ('active', 'stale') AND aliases = ?
+             AND EXISTS (SELECT 1 FROM memories c WHERE c.id = subjects.id AND c.deleted_at IS NULL AND c.status <> 'pending') THEN kind ELSE NULL END WHERE id = ?`,
+        ).bind(s.scope, s.aliases, s.id);
       try {
         const res = await db.batch([
           still(from),
