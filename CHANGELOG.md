@@ -3,6 +3,7 @@
 ## Unreleased
 
 1. **Rebuilt briefs are indexed the same night.** The nightly reindex step runs before the briefs step, and saving a brief clears the card's vector ids, so every card rebuilt in the night waited a full day for its vectors. Its old vectors stayed in the index without key rows, and the Health screen flagged the gap each morning (on 2026-12-11, 4 rebuilt cards with 2 keys each gave 8 extra vectors). The gap was these cards, not Vectorize trailing the database. The briefs step now indexes the cards it saved, inside its own share of the budget: one subrequest per card plus 5, reserved before it builds, so a tight budget builds fewer cards instead of leaving them unindexed. A card it could not index still waits for the next reindex step. The step reports `indexed`.
+2. **A race no longer deletes a memory's vectors.** A memory's vector ids are the same for every version of it. When two index passes ran for one memory at once (four undos in 8 seconds on 2026-11-20), the pass for the older text cleared the key ids, the pass for the newer text saved its key rows, and then the older pass deleted the vectors both had written. The key rows named 5 vectors the index no longer held, and nothing ever retried. The losing pass now clears the key ids only after its delete, so the memory always waits for a pass that comes after it.
 
 ## [2.4.0] 2026-12-07
 

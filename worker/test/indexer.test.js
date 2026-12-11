@@ -231,3 +231,38 @@ test("a memory that changed mid-pass leaves no vector behind for a key the new t
   assert.deepEqual(vectorsOf(app, ids[0]), current, "every vector belongs to a key row, so purge can find it");
   assert.equal(await countPending(app.env.DB), 0);
 });
+
+test("a pass that loses a race never deletes the vectors a newer pass saved, so no key row names a vector the index lacks", async () => {
+  // Seen live: four undos in 8 seconds, each with its own background pass. The losing pass deleted its vectors after the winning
+  // pass had saved the same ids, and the memory was left with key rows naming vectors that were gone.
+  const { app, ids } = await appWith([note("n", "d", "first text")]);
+  const store = storeOf(app);
+  await store.update({ id: ids[0], content: note("n", "d", "second text") });
+  let hit = false;
+  const realRun = app.env.AI.run.bind(app.env.AI);
+  app.env.AI.run = async (model, input) => {
+    if (!hit) {
+      hit = true;
+      app.clock.t += 10;
+      await store.update({ id: ids[0], content: note("n", "d", "third text about quails") });
+    }
+    return realRun(model, input);
+  };
+  // The newer pass runs to the end just before the losing pass sends its delete.
+  let raced = false;
+  const realDelete = app.env.VECTORIZE.deleteByIds.bind(app.env.VECTORIZE);
+  app.env.VECTORIZE.deleteByIds = async (batch) => {
+    if (!raced) {
+      raced = true;
+      await indexMemories(app.env, [ids[0]], () => app.clock.t);
+    }
+    return realDelete(batch);
+  };
+  await indexMemories(app.env, [ids[0]], () => app.clock.t);
+  const keys = await keysOf(app, ids[0]);
+  assert.ok(raced, "the race happened");
+  assert.match(keys[0].text, /quails/);
+  for (const k of keys) assert.ok(k.vector_id && app.env.VECTORIZE.vectors.has(k.vector_id), `${k.key_type}:${k.position} has its vector`);
+  assert.deepEqual(vectorsOf(app, ids[0]), keys.map((k) => k.vector_id).sort());
+  assert.equal(await countPending(app.env.DB), 0);
+});

@@ -92,9 +92,10 @@ async function pass(env, ids, now) {
     if (res.at(-1).results[0].ok !== 1) {
       // The memory changed while it was embedded. The vectors this pass upserted are for the old text, and a key that is
       // not in the key rows is never found by purge. So they go, the key rows lose their ids so the memory is indexed again,
-      // and the next pass embeds the current text.
+      // and the next pass embeds the current text. The ids are the same for every version of a memory, so a pass for the
+      // newer text may have upserted these very ids and saved its key rows meanwhile. The key rows are cleared only after the
+      // delete (below), so the memory always waits for a pass that comes after it, never shows ids the index no longer holds.
       for (const v of items) if (v.metadata.memory_id === m.id && vectorIdFits(v.id)) stale.push(v.id);
-      await env.DB.prepare("UPDATE memory_keys SET vector_id = NULL WHERE memory_id = ?").bind(m.id).run();
       changed.push(m.id);
       continue;
     }
@@ -105,6 +106,7 @@ async function pass(env, ids, now) {
     }
   }
   for (const batch of slices(stale, UPSERT_BATCH)) await env.VECTORIZE.deleteByIds(batch);
+  for (const id of changed) await env.DB.prepare("UPDATE memory_keys SET vector_id = NULL WHERE memory_id = ?").bind(id).run();
   return { changed, refused: [...refused] };
 }
 
