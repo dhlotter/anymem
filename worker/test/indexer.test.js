@@ -231,3 +231,150 @@ test("a memory that changed mid-pass leaves no vector behind for a key the new t
   assert.deepEqual(vectorsOf(app, ids[0]), current, "every vector belongs to a key row, so purge can find it");
   assert.equal(await countPending(app.env.DB), 0);
 });
+
+test("a pass that loses a race never deletes the vectors a newer pass saved, so no key row names a vector the index lacks", async () => {
+  // Seen live: four undos in 8 seconds, each with its own background pass. The losing pass deleted its vectors after the winning
+  // pass had saved the same ids, and the memory was left with key rows naming vectors that were gone.
+  const { app, ids } = await appWith([note("n", "d", "first text")]);
+  const store = storeOf(app);
+  await store.update({ id: ids[0], content: note("n", "d", "second text") });
+  let hit = false;
+  const realRun = app.env.AI.run.bind(app.env.AI);
+  app.env.AI.run = async (model, input) => {
+    if (!hit) {
+      hit = true;
+      app.clock.t += 10;
+      await store.update({ id: ids[0], content: note("n", "d", "third text about quails") });
+    }
+    return realRun(model, input);
+  };
+  // The newer pass runs to the end just before the losing pass sends its delete.
+  let raced = false;
+  const realDelete = app.env.VECTORIZE.deleteByIds.bind(app.env.VECTORIZE);
+  app.env.VECTORIZE.deleteByIds = async (batch) => {
+    if (!raced) {
+      raced = true;
+      await indexMemories(app.env, [ids[0]], () => app.clock.t);
+    }
+    return realDelete(batch);
+  };
+  await indexMemories(app.env, [ids[0]], () => app.clock.t);
+  const keys = await keysOf(app, ids[0]);
+  assert.ok(raced, "the race happened");
+  assert.match(keys[0].text, /quails/);
+  for (const k of keys) assert.ok(k.vector_id && app.env.VECTORIZE.vectors.has(k.vector_id), `${k.key_type}:${k.position} has its vector`);
+  assert.deepEqual(vectorsOf(app, ids[0]), keys.map((k) => k.vector_id).sort());
+  assert.equal(await countPending(app.env.DB), 0);
+});
+
+test("a losing pass whose delete fails still clears the key ids, so the memory is indexed again later", async () => {
+  const { app, ids } = await appWith([note("n", "d", "first text")]);
+  const store = storeOf(app);
+  await store.update({ id: ids[0], content: note("n", "d", "second text") });
+  let hit = false;
+  const realRun = app.env.AI.run.bind(app.env.AI);
+  app.env.AI.run = async (model, input) => {
+    if (!hit) {
+      hit = true;
+      app.clock.t += 10;
+      await store.update({ id: ids[0], content: note("n", "d", "third text about quails") });
+    }
+    return realRun(model, input);
+  };
+  // The newer pass runs to the end and saves its keys, then the losing pass's delete fails.
+  let raced = false;
+  const realDelete = app.env.VECTORIZE.deleteByIds.bind(app.env.VECTORIZE);
+  const down = async () => {
+    throw new Error("vectorize down");
+  };
+  app.env.VECTORIZE.deleteByIds = async (batch) => {
+    if (raced) return down();
+    raced = true;
+    app.env.VECTORIZE.deleteByIds = realDelete;
+    await indexMemories(app.env, [ids[0]], () => app.clock.t);
+    const saved = await keysOf(app, ids[0]);
+    assert.ok(saved.length && saved.every((k) => k.vector_id), "the newer pass saved its keys");
+    app.env.VECTORIZE.deleteByIds = down;
+    return down(batch);
+  };
+  await assert.rejects(indexMemories(app.env, [ids[0]], () => app.clock.t), /vectorize down/);
+  assert.ok(raced, "the race happened");
+  assert.equal(await countPending(app.env.DB), 1, "the memory waits for the next reindex");
+  assert.ok((await keysOf(app, ids[0])).every((k) => k.vector_id === null));
+});
+
+test("with a budget, a pass that would not fit is not started, sized from the keys it needs", async () => {
+  // Over 50 keys need two embedding calls. The room fits a pass with one (embedding, upsert, swap, delete, clear), so a fixed
+  // estimate would start it and only sizing from the keys holds it back.
+  // A restored card can carry many question keys (import does not cap them), and a pass keeps them.
+  const { app, ids } = await appWith([note("n", "d", "a short text")]);
+  for (let i = 0; i < 60; i++) await app.env.DB.prepare("INSERT INTO memory_keys (memory_id, key_type, position, text, vector_id, created_at) VALUES (?, 'question', ?, ?, NULL, ?)").bind(ids[0], i, `question ${i}?`, app.clock.t).run();
+  await storeOf(app).update({ id: ids[0], content: note("n", "d", "a short text, edited") });
+  assert.ok((await keysOf(app, ids[0])).length > 50, "the memory has more than 50 keys");
+  const before = embedCalls(app);
+  const left = await indexMemories(app.env, [ids[0]], () => app.clock.t, (n) => n <= 5);
+  assert.deepEqual(left, [ids[0]], "the memory is reported as still waiting");
+  assert.equal(embedCalls(app), before, "nothing was embedded");
+  assert.equal(await countPending(app.env.DB), 1);
+});
+
+test("when a later swap fails, a memory already found to have changed still loses its ids", async () => {
+  const { app, ids } = await appWith([note("a", "d", "first a"), note("b", "d", "first b")]);
+  const store = storeOf(app);
+  for (const [i, id] of ids.entries()) await store.update({ id, content: note(`m${i}`, "d", `second ${i}`) });
+  // Whichever memory swaps first (SQLite picks the order) is edited just before its swap, so it loses its check. Before the next
+  // swap, a newer pass for it saves its keys, and then that next swap fails.
+  const realBatch = app.env.DB.batch.bind(app.env.DB);
+  const swapOf = (statements) => (statements[0]?.sql?.startsWith("DELETE FROM memory_keys WHERE memory_id = ?") ? statements[0].params[0] : null);
+  let raced = null;
+  let thrown = false;
+  const wrapped = async (statements) => {
+    const id = swapOf(statements);
+    if (id && !raced) {
+      raced = id;
+      app.env.DB.batch = realBatch;
+      app.clock.t += 10;
+      await store.update({ id, content: note("r", "d", "third text about quails") });
+      app.env.DB.batch = wrapped;
+    } else if (id && !thrown) {
+      thrown = true;
+      app.env.DB.batch = realBatch;
+      await indexMemories(app.env, [raced], () => app.clock.t);
+      assert.ok((await keysOf(app, raced)).every((k) => k.vector_id), "the newer pass saved its keys");
+      app.env.DB.batch = wrapped;
+      throw new Error("d1 down");
+    }
+    return realBatch(statements);
+  };
+  app.env.DB.batch = wrapped;
+  await assert.rejects(indexMemories(app.env, ids, () => app.clock.t), /d1 down/);
+  assert.ok(raced && thrown, "the first memory lost its check and the next swap failed");
+  assert.ok((await keysOf(app, raced)).every((k) => k.vector_id === null), "the changed memory keeps no ids");
+});
+
+test("a saved memory whose dropped key came back under a newer edit is indexed again after the delete", async () => {
+  // The pass saves the short text and drops chunk 1. Before its delete runs, a newer edit brings the long text back and a pass for it
+  // saves chunk 1 under the same id. The delete then removes that vector, so the memory must not keep ids that name it.
+  const long = "word ".repeat(500);
+  const { app, ids } = await appWith([note("n", "d", long)]);
+  const store = storeOf(app);
+  await store.update({ id: ids[0], content: note("n", "d", "short text now") });
+  const realDelete = app.env.VECTORIZE.deleteByIds.bind(app.env.VECTORIZE);
+  let raced = false;
+  app.env.VECTORIZE.deleteByIds = async (batch) => {
+    if (!raced) {
+      raced = true;
+      app.env.VECTORIZE.deleteByIds = realDelete;
+      app.clock.t += 10;
+      await store.update({ id: ids[0], content: note("n", "d", `${long} again`) });
+      await indexMemories(app.env, [ids[0]], () => app.clock.t);
+    }
+    return realDelete(batch);
+  };
+  await indexMemories(app.env, [ids[0]], () => app.clock.t);
+  assert.ok(raced, "the race happened");
+  for (const k of await keysOf(app, ids[0])) assert.ok(!k.vector_id || app.env.VECTORIZE.vectors.has(k.vector_id), `${k.key_type}:${k.position} names no missing vector`);
+  await indexMemories(app.env, [ids[0]], () => app.clock.t);
+  assert.equal(await countPending(app.env.DB), 0);
+  assert.deepEqual(vectorsOf(app, ids[0]), (await keysOf(app, ids[0])).map((k) => k.vector_id).sort());
+});

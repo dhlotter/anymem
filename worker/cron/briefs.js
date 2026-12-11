@@ -31,6 +31,7 @@ import { BRIEF_FORMAT, buildBrief, checkBrief, MAX_IDS, MAX_LINES, memberHash, N
 import { briefsOn } from "../subjects/auto.js";
 import { nameOf } from "../subjects/store.js";
 import { auditRow, CLEAR_COST, CLEARED, clearIneligible } from "../subjects/clear.js";
+import { indexMemories } from "../search/indexer.js";
 
 export { CLEARED };
 
@@ -44,6 +45,12 @@ const RETIRABLE_KINDS = new Set(["project", "area", "topic"]);
 // the audit row (two D1 calls, the read of the card and one batch). A failed build costs less.
 const BUILD_COST = 4;
 const READ_COST = 2; // the first batch of reads and the batch that reads the members' text
+// A saved brief clears the card's vector ids, and the nightly reindex step has already run, so the step indexes its own cards. That costs
+// one D1 batch per card plus a fixed part (two reads, up to two embedding calls, the upsert, the delete of stale vectors and the clear of
+// a card that changed meanwhile). Retries inside the indexer only run while they fit the step's share. Left to the next night, the old
+// vectors stay in the index without key rows for a day, and Health reads that as drift.
+const INDEX_COST = 1;
+const INDEX_FIXED = 7;
 const RETIRE_COST = 1;
 // What merge needs to examine one candidate (its fixed cost of 3 and one candidate at 10, see merge.js, plus the two reads it makes before
 // its first check, which that check does not count). The briefs step leaves this much. Measured: with 13 left merge examined nothing.
@@ -183,7 +190,7 @@ const byTurn = (a, b) => {
 };
 
 /**
- * @returns {Promise<{skipped?: string, refused?: string, candidates: number, built: number, stale: number, failed: number, conflicts: number, retired: number, cleared: number, pinned: number, remaining: number}>}
+ * @returns {Promise<{skipped?: string, refused?: string, candidates: number, built: number, stale: number, failed: number, conflicts: number, retired: number, cleared: number, pinned: number, remaining: number, indexed?: number, index_failed?: boolean}>}
  */
 export async function briefsStep(env, { now, budget }) {
   const out = { candidates: 0, built: 0, stale: 0, failed: 0, conflicts: 0, retired: 0, cleared: 0, pinned: 0, remaining: 0 };
@@ -265,10 +272,12 @@ export async function briefsStep(env, { now, budget }) {
   const texts = await env.DB.batch(chosen.map((s) => env.DB.prepare(membersSql(s.scope)).bind(s.id)));
   let down = 0;
   let attempted = 0;
+  const built = [];
   // A few builds run at once, because the model is the slow part and the whole step has a time limit. The budget is reserved for the whole group first.
   for (let at = 0; at < chosen.length && down < OUTAGE_AFTER; ) {
     let size = Math.min(PARALLEL, chosen.length - at);
-    while (size > 0 && !has(BUILD_COST * size)) size--;
+    // The indexing of the cards built so far stays reserved too, so a tight budget builds fewer cards rather than leaving them unindexed.
+    while (size > 0 && !has((BUILD_COST + INDEX_COST) * size + INDEX_COST * built.length + INDEX_FIXED)) size--;
     if (!size) break;
     const group = chosen.slice(at, at + size).map((subject, j) => ({ subject, shown: texts[at + j].results }));
     at += size;
@@ -284,11 +293,13 @@ export async function briefsStep(env, { now, budget }) {
         }
       }),
     );
-    for (const result of results) {
+    for (const [j, result] of results.entries()) {
       if (result === "skipped") continue;
       attempted++;
-      if (result === "built") out.built++;
-      else if (result === "stale") out.stale++;
+      if (result === "built") {
+        out.built++;
+        built.push(group[j].subject.id);
+      } else if (result === "stale") out.stale++;
       else if (result === "conflict") out.conflicts++;
       else out.failed++;
     }
@@ -296,6 +307,16 @@ export async function briefsStep(env, { now, budget }) {
     down = tried.length && tried.every((r) => r === "outage") ? down + tried.length : 0;
   }
   out.remaining = candidates.length - out.built;
+  // A card that is not indexed here keeps its cleared vector ids, so the next reindex step still picks it up. When indexing throws,
+  // some cards may be done and some not, so the count is not known and the step says it failed instead.
+  if (built.length && has(INDEX_FIXED + INDEX_COST * built.length)) {
+    try {
+      out.indexed = built.length - (await indexMemories(env, built, now, has)).length;
+    } catch (err) {
+      console.error("brief indexing failed", err?.name);
+      out.index_failed = true;
+    }
+  }
   // The run is not ok when every build failed (the model did not answer, or a write failed), the same as a backup that was refused.
   if (attempted && out.failed === attempted) out.refused = down > 0 ? "the model did not answer" : "no brief could be saved";
   return out;
