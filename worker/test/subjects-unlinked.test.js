@@ -127,3 +127,51 @@ test("two memories saved at the same moment page across the cursor, and only the
   assert.equal(first.json.count, 2);
   assert.deepEqual([second.json.count, second.json.since_group, second.json.next_cursor], [null, null, null]);
 });
+
+test("a page of more than 100 memories reads its tags in one bind, within D1's limit of 100 parameters", async () => {
+  const app = await createApp();
+  for (let i = 0; i < 101; i++) await mem(app, `bulk-${i}`, { tags: i === 0 ? ["release"] : [] });
+  const res = await app.call(`${PATH}?limit=150`);
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.equal(res.json.memories.length, 101);
+  assert.deepEqual(res.json.memories.flatMap((m) => m.tags), ["release"]);
+});
+
+test("a cursor keeps its page's window, even when days is left off or the clock moved on", async () => {
+  const app = await createApp();
+  const ids = [];
+  for (let i = 0; i < 4; i++) ids.push(await mem(app, `week-${i}`, { ageDays: i * 2 }));
+  await mem(app, "outside", { ageDays: 20 });
+  const first = await app.call(`${PATH}?days=7&limit=2`);
+  assert.deepEqual(first.json.memories.map((m) => m.id), ids.slice(0, 2));
+  app.clock.t += 3 * DAY; // the run paused for the person's yes
+  const second = await app.call(`${PATH}?limit=2&cursor=${encodeURIComponent(first.json.next_cursor)}`);
+  assert.deepEqual(second.json.memories.map((m) => m.id), ids.slice(2, 4), "the 6 day old memory is still read, the 20 day old one is not");
+  assert.equal(second.json.next_cursor, null);
+});
+
+test("a cursor survives an id with spaces and control characters, and is printable", async () => {
+  const app = await createApp();
+  const odd = "imp ort\u0007ed";
+  const parsed = await parseMemory("---\nname: odd\ndescription: Odd\n---\nBody");
+  await createStore(app.env.DB, () => app.clock.t).create({ ...parsed, id: odd, origin: "import" });
+  const after = await mem(app, "same-time");
+  const first = await app.call(`${PATH}?limit=1`);
+  assert.match(first.json.next_cursor, /^u1\.[A-Za-z0-9_-]+$/);
+  const second = await app.call(`${PATH}?limit=1&cursor=${encodeURIComponent(first.json.next_cursor)}`);
+  assert.deepEqual([...first.json.memories, ...second.json.memories].map((m) => m.id).sort(), [after, odd].sort());
+});
+
+test("a person's link to a subject whose card is in the trash does not set the grouping watermark", async () => {
+  const app = await createApp();
+  const t0 = app.clock.t;
+  const pip = await addSubject(app, { slug: "pip", kind: "pet", name: "Pip" });
+  const grouped = await mem(app, "pip-walks", { ageDays: 10 });
+  app.clock.t = t0 - 5 * DAY;
+  await about(app, grouped, pip);
+  app.clock.t = t0;
+  await app.env.DB.prepare("UPDATE memories SET deleted_at = ? WHERE id = ?").bind(t0, pip).run();
+  await mem(app, "loose", { ageDays: 1 });
+  const res = await app.call(PATH);
+  assert.equal(res.json.since_group, null, "no person link to a subject in use");
+});

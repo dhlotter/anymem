@@ -110,8 +110,21 @@ const UNLINKED = `${LIVE} AND origin IN (${ORIGINS.map(() => "?").join(", ")})
     WHERE l.source_id = m.id AND l.link_type = 'about' AND (s.scope = 'private' OR (s.status IN ('active', 'stale') AND card.deleted_at IS NULL)))`;
 export const UNLINKED_PAGE = 200;
 
+// The unlinked cursor carries the window's start with the last row, so a later page reads the same window however long the person
+// took, and is base64url so any id survives being printed and pasted.
+const b64 = (s) => btoa(String.fromCharCode(...new TextEncoder().encode(s))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const unb64 = (s) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)));
+const unlinkedCursor = (since, row) => `u1.${b64(JSON.stringify([since, row.created_at, row.id]))}`;
+function readUnlinkedCursor(raw) {
+  try {
+    const [since, at, id] = JSON.parse(unb64(raw.slice(3)));
+    if (raw.startsWith("u1.") && [since, at].every(Number.isSafeInteger) && typeof id === "string" && id.length <= 64) return { since, at, id };
+  } catch {}
+  throw badRequest("cursor is not one this route gave out.");
+}
+
 /**
- * GET /admin/subjects/unlinked?days=3650&cursor=&limit=200. The memories a grouping run in a session reads: live captured, explicit and
+ * GET /admin/subjects/unlinked?days=3650&cursor=&limit=200. A cursor keeps the window of the page that gave it out, and days is ignored with one. The memories a grouping run in a session reads: live captured, explicit and
  * imported memories with no subject in use, newest first, as name, description, tags and project. Admin only, because whether a memory
  * has a subject would tell a device that cannot see private subjects which memories have a private one.
  * Reply: {ok, days, limit, memories: [{id, name, description, project, tags, created_at}], next_cursor, count, since_group: {at, count}}.
@@ -123,30 +136,30 @@ export async function unlinkedPage({ env, url, now, memoryIds }) {
   const days = intParam(url, "days", { min: 1, max: 3650, fallback: 3650 });
   const limit = intParam(url, "limit", { min: 1, max: 500, fallback: UNLINKED_PAGE });
   const raw = url.searchParams.get("cursor");
-  const cursor = raw ? CURSOR.exec(raw) : null;
-  if (raw && !cursor) throw badRequest("cursor is not one this route gave out.");
-  const since = now() - days * DAY_MS;
+  const cursor = raw ? readUnlinkedCursor(raw) : null;
+  const since = cursor ? cursor.since : now() - days * DAY_MS;
   const { results: rows } = await env.DB.prepare(
     `SELECT m.id, m.name, m.description, m.project, m.created_at FROM memories m
      WHERE ${UNLINKED} AND m.created_at >= ?${cursor ? " AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?))" : ""}
      ORDER BY m.created_at DESC, m.id DESC LIMIT ?`,
-  ).bind(...ORIGINS, since, ...(cursor ? [Number(cursor[1]), Number(cursor[1]), cursor[2]] : []), limit + 1).all();
+  ).bind(...ORIGINS, since, ...(cursor ? [cursor.at, cursor.at, cursor.id] : []), limit + 1).all();
   const page = rows.slice(0, limit);
   const tags = new Map(page.map((m) => [m.id, []]));
   if (page.length) {
-    const { results } = await env.DB.prepare(`SELECT memory_id, tag FROM memory_tags WHERE memory_id IN (${page.map(() => "?").join(", ")})`).bind(...page.map((m) => m.id)).all();
+    // One JSON bind, since D1 takes at most 100 bound parameters and a page holds up to 500 rows.
+    const { results } = await env.DB.prepare("SELECT memory_id, tag FROM memory_tags WHERE memory_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(page.map((m) => m.id))).all();
     for (const r of results) tags.get(r.memory_id)?.push(r.tag);
   }
   const memories = page.map((m) => ({ id: m.id, name: m.name, description: m.description, project: m.project, tags: tags.get(m.id).sort(), created_at: m.created_at }));
   memoryIds.push(...memories.map((m) => m.id));
   const tail = rows.length > limit ? memories.at(-1) : null;
-  const next_cursor = tail ? `${tail.created_at}:${tail.id}` : null;
+  const next_cursor = tail ? unlinkedCursor(since, tail) : null;
   if (cursor) return json({ ok: true, days, limit, memories, next_cursor, count: null, since_group: null });
   const [total, last] = await env.DB.batch([
     env.DB.prepare(`SELECT COUNT(*) AS n FROM memories m WHERE ${UNLINKED} AND m.created_at >= ?`).bind(...ORIGINS, since),
     env.DB.prepare(
-      `SELECT MAX(l.created_at) AS at FROM links l JOIN subjects s ON s.id = l.target_id
-       WHERE l.link_type = 'about' AND l.made_by <> 'system' AND s.status IN ('active', 'stale')`,
+      `SELECT MAX(l.created_at) AS at FROM links l JOIN subjects s ON s.id = l.target_id JOIN memories card ON card.id = s.id
+       WHERE l.link_type = 'about' AND l.made_by <> 'system' AND s.status IN ('active', 'stale') AND card.deleted_at IS NULL`,
     ),
   ]);
   const at = last.results[0]?.at ?? null;
