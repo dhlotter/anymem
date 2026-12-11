@@ -11,6 +11,8 @@ import { FTS_INSERT } from "../memory/store.js";
 
 const UPSERT_BATCH = 500;
 const MAX_ATTEMPTS = 3;
+// What a pass costs besides one D1 batch per memory: two reads, the embedding, the upsert, the delete and the clear.
+const PASS_FIXED = 6;
 
 /** SQL for memories (alias m) whose keys or vectors are out of date. */
 export const NEEDS_INDEX = `(EXISTS (SELECT 1 FROM memory_keys k WHERE k.memory_id = m.id AND k.vector_id IS NULL AND (m.deleted_at IS NULL OR k.key_type <> 'question'))
@@ -33,7 +35,7 @@ export async function countPending(db) {
  * batch that only applies while the memory is still the version that was embedded. Returns the ids that changed under it,
  * and the ids Vectorize refused. A refused memory is left out of the swap, so it stays marked as needing work.
  */
-async function pass(env, ids, now) {
+async function pass(env, ids, now, room) {
   const { results: memories } = await env.DB.prepare(
     `SELECT m.id, m.name, m.description, m.body, m.content, m.project, m.origin, m.updated_at, m.deleted_at FROM memories m
      WHERE m.id IN (SELECT value FROM json_each(?)) AND ${NEEDS_INDEX}`,
@@ -62,7 +64,11 @@ async function pass(env, ids, now) {
     try {
       await env.VECTORIZE.upsert(batch);
     } catch (err) {
-      for (const id of new Set(batch.map((v) => v.metadata.memory_id))) {
+      const owners = new Set(batch.map((v) => v.metadata.memory_id));
+      // A caller with a budget (the nightly briefs step) gets the batch error when the retries, a describe for each, and the
+      // swaps and cleanup after them would not fit. Nothing is saved yet, so every memory stays marked as needing work.
+      if (!room(2 * owners.size + plans.length + 2)) throw err;
+      for (const id of owners) {
         try {
           await env.VECTORIZE.upsert(batch.filter((v) => v.metadata.memory_id === id));
         } catch {
@@ -105,8 +111,13 @@ async function pass(env, ids, now) {
       if (!wanted.has(id) && vectorIdFits(id)) stale.push(id);
     }
   }
-  for (const batch of slices(stale, UPSERT_BATCH)) await env.VECTORIZE.deleteByIds(batch);
-  for (const id of changed) await env.DB.prepare("UPDATE memory_keys SET vector_id = NULL WHERE memory_id = ?").bind(id).run();
+  try {
+    for (const batch of slices(stale, UPSERT_BATCH)) await env.VECTORIZE.deleteByIds(batch);
+  } finally {
+    // Also when the delete fails: an older pass may have overwritten the newer vectors under the same ids, and only a
+    // cleared key sends the memory back to be indexed.
+    if (changed.length) await env.DB.prepare("UPDATE memory_keys SET vector_id = NULL WHERE memory_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(changed)).run();
+  }
   return { changed, refused: [...refused] };
 }
 
@@ -117,13 +128,17 @@ async function pass(env, ids, now) {
  * @param {{DB: any, AI: any, VECTORIZE: any}} env
  * @param {string[]} ids
  * @param {() => number} now
+ * @param {(n: number) => boolean} [room] whether n more subrequests fit. Without it there is no limit. With it the batch retries
+ *   and the passes for memories that changed meanwhile stop when they would not fit, and those memories stay marked as needing work.
  * @returns {Promise<string[]>}
  */
-export async function indexMemories(env, ids, now) {
+export async function indexMemories(env, ids, now, room = () => true) {
   let todo = [...new Set(ids)];
   const refused = new Set();
   for (let attempt = 0; attempt < MAX_ATTEMPTS && todo.length; attempt++) {
-    const out = await pass(env, todo, now);
+    // ponytail: a later pass is sized as one embedding call, which holds for fewer than 50 keys, and that is every race seen.
+    if (attempt && !room(PASS_FIXED + todo.length)) break;
+    const out = await pass(env, todo, now, room);
     for (const id of out.refused) refused.add(id);
     todo = out.changed;
   }

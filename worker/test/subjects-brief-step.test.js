@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SMALL_MODEL } from "../ai.js";
 import { briefsStep, MAX_BUILDS } from "../cron/briefs.js";
+import { pendingIds } from "../search/indexer.js";
 import { createBudget, countedEnv } from "../cron/budget.js";
 import { runMaintenance, STEPS } from "../cron/maintenance.js";
 import { createApp } from "./helpers/app.js";
@@ -454,7 +455,7 @@ test("the step stops when the subrequest budget says no, and never goes over it"
   for (let i = 0; i < 10; i++) await subject(app, `thing${i}`, [`Thing ${i} is here.`], { kind: "topic" });
   model(app);
   // The step leaves merge the 15 it needs to run at all, so a budget of 40 gives it 25: one read for text that must go, two reads, then builds.
-  // Each build also reserves its indexing (1) and the indexing's fixed part (5) once, so 25 holds 3 builds and their indexing.
+  // Each build also reserves its indexing (1) and the indexing's fixed part (7) once, so 25 holds 3 builds and their indexing.
   const small = await run(app, { subrequests: 40 });
   assert.ok(small.spent <= 25, `spent ${small.spent}`);
   assert.equal(small.out.built, 3);
@@ -466,10 +467,10 @@ test("the step stops when the subrequest budget says no, and never goes over it"
   const none = await run(tight, { subrequests: 21 });
   assert.deepEqual(none, { out: { candidates: 0, built: 0, stale: 0, failed: 0, conflicts: 0, retired: 0, cleared: 0, pinned: 0, remaining: 0, skipped: "budget" }, spent: 1 });
   assert.equal(tight.env.AI.calls.length, 0);
-  // One build needs 4, its indexing 1 and the indexing's fixed part 5 on top of the 3 already spent, so 13 of share and 28 in all.
-  const short = await run(tight, { subrequests: 27 });
+  // One build needs 4, its indexing 1 and the indexing's fixed part 7 on top of the 3 already spent, so 15 of share and 30 in all.
+  const short = await run(tight, { subrequests: 29 });
   assert.equal(short.out.built, 0);
-  const exact = await run(tight, { subrequests: 28 });
+  const exact = await run(tight, { subrequests: 30 });
   assert.equal(exact.out.built, 1);
   assert.equal(exact.out.indexed, 1);
   assert.equal(exact.spent, 1 + 2 + 4 + 1 + 4);
@@ -515,8 +516,8 @@ test("the oldest brief goes first, a subject never built before all, and a stale
   await set("cc", 200);
   model(app);
   // Room for exactly three builds and their indexing: the step keeps 15 for merge, spends 1 on the look for text that must go and 2 on
-  // reads, and three builds reserve 3 * (4 + 1) + 5.
-  const { out } = await run(app, { subrequests: 38 });
+  // reads, and three builds reserve 3 * (4 + 1) + 7.
+  const { out } = await run(app, { subrequests: 40 });
   assert.equal(out.built, 3);
   assert.deepEqual(app.prompts.map(subjectOf), ["Aa", "Bb", "Cc"]);
 });
@@ -1027,4 +1028,30 @@ test("the brief preview is for the admin token only and needs a slug that exists
   assert.equal((await app.call("/admin/subjects/brief-preview?slug=nobody")).status, 404);
   app.env.AI.reply(SMALL_MODEL, async () => { throw new Error("down"); });
   assert.deepEqual((await app.call("/admin/subjects/brief-preview?slug=wren")).json, { ok: true, slug: "wren", members: 1, answered: false, check: null, lines: [] });
+});
+
+test("indexing that fails or retries never spends merge's share, and a failure is reported, not counted as zero", async () => {
+  // Three builds and their indexing just fit a budget of 40 (see the budget test). The first upsert is refused, so the indexer would
+  // retry each card on its own, which does not fit, and the step gives up on indexing rather than spend what merge needs.
+  const app = await world();
+  for (let i = 0; i < 3; i++) await subject(app, `thing${i}`, [`Thing ${i} is here.`], { kind: "topic" });
+  model(app);
+  const upsert = app.env.VECTORIZE.upsert.bind(app.env.VECTORIZE);
+  let first = true;
+  app.env.VECTORIZE.upsert = async (batch) => {
+    if (first) {
+      first = false;
+      throw new Error("refused");
+    }
+    return upsert(batch);
+  };
+  const { out, spent } = await run(app, { subrequests: 40 });
+  assert.equal(out.built, 3);
+  assert.equal(out.index_failed, true);
+  assert.equal(out.indexed, undefined, "no count when it is not known");
+  assert.ok(40 - spent >= 15, `merge was left ${40 - spent}`);
+  // the cards keep their cleared ids, so the next reindex step picks them up
+  const pending = await pendingIds(app.env.DB, 100);
+  const cards = (await rows(app, "SELECT id FROM subjects")).map((r) => r.id);
+  assert.deepEqual(cards.filter((id) => pending.includes(id)).sort(), [...cards].sort());
 });

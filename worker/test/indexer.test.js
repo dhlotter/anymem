@@ -266,3 +266,35 @@ test("a pass that loses a race never deletes the vectors a newer pass saved, so 
   assert.deepEqual(vectorsOf(app, ids[0]), keys.map((k) => k.vector_id).sort());
   assert.equal(await countPending(app.env.DB), 0);
 });
+
+test("a losing pass whose delete fails still clears the key ids, so the memory is indexed again later", async () => {
+  const { app, ids } = await appWith([note("n", "d", "first text")]);
+  const store = storeOf(app);
+  await store.update({ id: ids[0], content: note("n", "d", "second text") });
+  let hit = false;
+  const realRun = app.env.AI.run.bind(app.env.AI);
+  app.env.AI.run = async (model, input) => {
+    if (!hit) {
+      hit = true;
+      app.clock.t += 10;
+      await store.update({ id: ids[0], content: note("n", "d", "third text about quails") });
+    }
+    return realRun(model, input);
+  };
+  // The newer pass finishes, then the losing pass's delete fails.
+  let raced = false;
+  app.env.VECTORIZE.deleteByIds = async () => {
+    if (!raced) {
+      raced = true;
+      app.env.VECTORIZE.deleteByIds = async () => {
+        throw new Error("down");
+      };
+      await indexMemories(app.env, [ids[0]], () => app.clock.t).catch(() => {});
+    }
+    throw new Error("down");
+  };
+  await assert.rejects(indexMemories(app.env, [ids[0]], () => app.clock.t));
+  assert.ok(raced, "the race happened");
+  assert.equal(await countPending(app.env.DB), 1, "the memory waits for the next reindex");
+  assert.ok((await keysOf(app, ids[0])).every((k) => k.vector_id === null));
+});
