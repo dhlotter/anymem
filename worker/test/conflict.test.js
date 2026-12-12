@@ -44,6 +44,12 @@ test("a canonical memory is never replaced, even when it is not pinned", async (
   assert.equal(model.calls("contradiction-confirm").length, 0);
 });
 
+test("an adminOnly memory is never replaced, even when it is not pinned or canonical", async () => {
+  const { decision, model } = await run({ "contradiction-detect": { match: 1 }, "contradiction-confirm": NEW_WINS }, [neighbour({ adminOnly: true })]);
+  assert.deepEqual(decision, { action: "keep_both", id: "old-1", reason: "admin_only" });
+  assert.equal(model.calls("contradiction-confirm").length, 0);
+});
+
 test("the model picks one of several, by its number", async () => {
   const many = [neighbour({ id: "a" }), neighbour({ id: "b", similarity: 0.7 }), neighbour({ id: "c", similarity: 0.6 })];
   const { decision } = await run({ "contradiction-detect": { match: 2 }, "contradiction-confirm": NEW_WINS }, many);

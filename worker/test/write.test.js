@@ -241,6 +241,32 @@ test("a profile memory is pinned too, so a clash with it keeps both", async () =
   assert.equal((await put(app, NEW_FACT)).json.kept_both.reason, "pinned");
 });
 
+test("a device write contradicting an active system or import memory keeps both instead of superseding it, while admin still replaces", async () => {
+  for (const origin of ["system", "import"]) {
+    const { app, model } = await setup({ "contradiction-detect": { match: 1 }, "contradiction-confirm": NEW_WINS });
+    const { token } = (await app.call("/devices", { method: "POST", body: { label: "laptop" } })).json;
+    const old = (await put(app, OLD_FACT, { origin })).json;
+    app.clock.t += 1000;
+    const devRes = await app.call("/capture", { method: "POST", body: { content: NEW_FACT, origin: "explicit" }, token });
+    assert.equal(devRes.status, 200, origin);
+    assert.deepEqual(devRes.json.kept_both, { id: old.id, reason: "admin_only" }, origin);
+    assert.equal(devRes.json.replaced, undefined, origin);
+    assert.equal(model.calls("contradiction-confirm").length, 0, `${origin} skips confirm calls`);
+    const kept = await status(app, old.id);
+    assert.equal(kept.valid_until, null, `${origin} old memory stays live`);
+    assert.equal(kept.superseded_by, null, `${origin} old memory not superseded`);
+    assert.equal(await liveCount(app), 2, origin);
+  }
+
+  // Admin writes can still supersede an active non-canonical import memory as before.
+  const { app } = await setup({ "contradiction-detect": { match: 1 }, "contradiction-confirm": NEW_WINS });
+  const old = (await put(app, OLD_FACT, { origin: "import" })).json;
+  app.clock.t += 1000;
+  const adminRes = await put(app, NEW_FACT);
+  assert.deepEqual(adminRes.json.replaced, { id: old.id, reason: "contradiction" });
+  assert.equal((await status(app, old.id)).superseded_by, adminRes.json.id);
+});
+
 test("an old memory over 1500 characters is never replaced, reason too_long", async () => {
   const long = `${OLD_FACT} `.repeat(30);
   assert.ok(long.length > 1500);
