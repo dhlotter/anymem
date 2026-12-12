@@ -27,9 +27,12 @@ import os
 import secrets
 import subprocess
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from . import cache_file
 
 ENV = {
     "url": "ANYMEM_URL",
@@ -302,17 +305,12 @@ def load(timeout: float = 8.0, use_command: bool = True) -> Settings:
     return s
 
 
-def write_file(values: dict) -> Path:
-    """Merge `values` into the config file (mode 0600, directory 0700). Used by `setup` and `connect` only."""
-    d = config_dir()
-    d.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(d, 0o700)
-    except OSError:
-        pass
+def write_file(values: dict, drop: Iterable[str] = ()) -> Path:
+    """Merge `values` into the config file (mode 0600, directory 0700), removing any keys in `drop`. Used by `setup` and `connect` only."""
+    cache_file.private_dir(config_dir())
     merged = {**read_file(), **{k: v for k, v in values.items() if v not in (None, "")}}
-    tmp = config_file().with_suffix(".tmp")
-    tmp.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
-    os.chmod(tmp, 0o600)
-    tmp.replace(config_file())
-    return config_file()
+    for key in drop:
+        merged.pop(key, None)
+    path = config_file()
+    cache_file.write_text(path, json.dumps(merged, indent=2) + "\n")
+    return path

@@ -312,6 +312,70 @@ check("write_file makes the file mode 0600 and skips empty values", mode == 0o60
 config.write_file({"token": "newer"})
 check("write_file merges and keeps earlier keys", json.loads(p.read_text()) == {"url": "https://w.example", "token": "newer"})
 
+# write_file under umask(0o022): mode 0600 from the first byte, symlink-safe, supports drop
+d_sec = fresh_env()
+d_sec_str = str(d_sec)
+canary = "canary-secret-token-9f8e7d"
+audit_findings = []
+audit_active = [True]
+
+
+def _write_audit_hook(event, args):
+    if not audit_active[0]:
+        return
+    if event == "os.chmod":
+        if isinstance(args[0], int):
+            cur_mode = stat.S_IMODE(os.fstat(args[0]).st_mode)
+            if (cur_mode & 0o077) != 0:
+                audit_findings.append(f"pre-fchmod mode={oct(cur_mode)} fd={args[0]}")
+            return
+        fp = Path(os.fsdecode(args[0]))
+        if str(fp).startswith(d_sec_str) and fp.is_file():
+            cur_mode = stat.S_IMODE(os.stat(fp).st_mode)
+            if (cur_mode & 0o077) != 0 and canary in fp.read_text(encoding="utf-8", errors="ignore"):
+                audit_findings.append(f"pre-chmod mode={oct(cur_mode)} path={fp.name}")
+    elif event == "open":
+        if not isinstance(args[0], int) and Path(os.fsdecode(args[0])) == d_sec / "config.json" and args[1] and "w" in str(args[1]):
+            audit_findings.append(f"direct non-atomic open(mode={args[1]!r}) on config.json")
+
+
+sys.addaudithook(_write_audit_hook)
+replace_modes = []
+_real_replace = os.replace
+
+
+def _spy_replace(src, dst):
+    if str(Path(dst)) == str(d_sec / "config.json"):
+        replace_modes.append(stat.S_IMODE(os.lstat(src).st_mode))
+    return _real_replace(src, dst)
+
+
+old_umask = os.umask(0o022)
+try:
+    symlink_target = Path(tempfile.mkdtemp()) / "victim.txt"
+    symlink_target.write_text("untouched", encoding="utf-8")
+    (d_sec / "config.tmp").symlink_to(symlink_target)
+    os.replace = _spy_replace
+    try:
+        p_sec = config.write_file({"url": "https://sec.example", "token": canary, "access_client_id": "cid", "access_client_secret": "csec"})
+        os.chmod(p_sec, 0o644)
+        config.write_file({"url": "https://sec2.example"}, drop=("access_client_id", "access_client_secret"))
+    finally:
+        os.replace = _real_replace
+finally:
+    audit_active[0] = False
+    os.umask(old_umask)
+
+sec_cfg = json.loads(p_sec.read_text(encoding="utf-8"))
+check("write_file creates temp file with mode 0600 before os.replace under umask 0022",
+      len(replace_modes) == 2 and all((m & 0o077) == 0 and m == 0o600 for m in replace_modes) and audit_findings == [])
+check("write_file does not follow a pre-existing config.tmp symlink",
+      symlink_target.read_text(encoding="utf-8") == "untouched" and (d_sec / "config.tmp").is_symlink())
+check("write_file drop removes specified keys and tightens looser config.json permissions to 0600",
+      sec_cfg == {"url": "https://sec2.example", "token": canary} and stat.S_IMODE(os.stat(p_sec).st_mode) == 0o600)
+check("write_file leaves no temp files behind",
+      sorted(x.name for x in d_sec.iterdir()) == ["config.json", "config.tmp"])
+
 # api
 d = fresh_env(ANYMEM_URL="https://api.example", ANYMEM_TOKEN="tok")
 seen = {}

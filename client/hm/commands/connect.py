@@ -170,13 +170,9 @@ def run(ns):
     if problem:
         print("Not connected: %s. Nothing was saved." % problem, file=sys.stderr)
         return 1
-    if not ns.access_client_id:  # connecting without Access: an older pair would be sent to a Worker that does not want it
-        stale = config.read_file()
-        if stale.get("access_client_id") or stale.get("access_client_secret"):
-            cleaned = {k: v for k, v in stale.items() if k not in ("access_client_id", "access_client_secret")}
-            config.config_file().write_text(__import__("json").dumps(cleaned, indent=2) + "\n", encoding="utf-8")
     saved = {"url": url, "token": token, "access_client_id": ns.access_client_id, "access_client_secret": ns.access_client_secret}
-    path = config.write_file(saved)
+    drop = () if ns.access_client_id else ("access_client_id", "access_client_secret")  # connecting without Access: an older pair would be sent to a Worker that does not want it
+    path = config.write_file(saved, drop=drop)
     print("Connected to %s. Saved to %s (the token is stored there and never printed)." % (url, path))
     for warning in _shadowed(saved):
         print("Warning: " + warning, file=sys.stderr)
