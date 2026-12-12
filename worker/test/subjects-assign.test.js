@@ -9,7 +9,7 @@ import { createStore } from "../memory/store.js";
 import { createCounters } from "../counters.js";
 import { afterSubjects } from "../subjects/after.js";
 import { assignMemory, MAX_LINKS } from "../subjects/assign.js";
-import { autoOn } from "../subjects/auto.js";
+import { autoAcceptOn, autoOn, proposeOn } from "../subjects/auto.js";
 
 const ON = { SUBJECTS: "on", SUBJECTS_AUTO: "on" };
 const now = () => 1_790_000_000_000;
@@ -427,13 +427,34 @@ test("the hint goes to the proposal step only when nothing was linked", async ()
   const propose = async (env, args) => calls.push(args);
   const hint = { name: "Wren", kind: "pet" };
   const linked = await mem(app, "a");
-  await afterSubjects({ ...app.env, ...ON }, { id: linked, content: "Pip and Wren", name: "pip-and-wren", neighbours: [], hint, now, counters: createCounters(app.env.DB, now), propose });
+  await afterSubjects({ ...app.env, ...ON, SUBJECTS_PROPOSE: "on" }, { id: linked, content: "Pip and Wren", name: "pip-and-wren", neighbours: [], hint, now, counters: createCounters(app.env.DB, now), propose });
   assert.deepEqual(calls, [], "something was linked, so no proposal");
   const lonely = await mem(app, "b");
-  await afterSubjects({ ...app.env, ...ON }, { id: lonely, content: "Wren is new", neighbours: [], hint, now, counters: createCounters(app.env.DB, now), propose });
+  await afterSubjects({ ...app.env, ...ON, SUBJECTS_PROPOSE: "on" }, { id: lonely, content: "Wren is new", neighbours: [], hint, now, counters: createCounters(app.env.DB, now), propose });
   assert.deepEqual(calls.map((c) => [c.memoryId, c.hint]), [[lonely, hint]]);
-  await afterSubjects({ ...app.env, ...ON }, { id: lonely, content: "Wren is new", neighbours: [], now, counters: createCounters(app.env.DB, now), propose });
+  await afterSubjects({ ...app.env, ...ON, SUBJECTS_PROPOSE: "on" }, { id: lonely, content: "Wren is new", neighbours: [], now, counters: createCounters(app.env.DB, now), propose });
   assert.equal(calls.length, 1, "no hint, no proposal");
+});
+
+test("with SUBJECTS_PROPOSE off a write still links by name, and a hint is never handed to the proposal step", async () => {
+  const app = await createApp();
+  const pip = await subject(app, { slug: "pip", kind: "pet", name: "Pip" });
+  const calls = [];
+  const propose = async (env, args) => calls.push(args);
+  const hint = { name: "Wren", kind: "pet" };
+  const named = await mem(app, "a");
+  const out = await afterSubjects({ ...app.env, ...ON }, { id: named, content: "Pip at the vet", name: "pip-at-the-vet", neighbours: [], hint, now, counters: createCounters(app.env.DB, now), propose });
+  assert.deepEqual(out.made.map((l) => l.subject_id), [pip]);
+  const lonely = await mem(app, "b");
+  await afterSubjects({ ...app.env, ...ON }, { id: lonely, content: "Wren is new", neighbours: [], hint, now, counters: createCounters(app.env.DB, now), propose });
+  assert.deepEqual(calls, []);
+});
+
+test("proposeOn needs SUBJECTS, SUBJECTS_AUTO and SUBJECTS_PROPOSE, and auto accept needs proposeOn", () => {
+  assert.equal(proposeOn({ ...ON, SUBJECTS_PROPOSE: "on" }), true);
+  for (const env of [ON, { ...ON, SUBJECTS_PROPOSE: "off" }, { SUBJECTS: "on", SUBJECTS_PROPOSE: "on" }, { SUBJECTS_AUTO: "on", SUBJECTS_PROPOSE: "on" }]) assert.equal(proposeOn(env), false, JSON.stringify(env));
+  assert.equal(autoAcceptOn({ ...ON, SUBJECTS_AUTO_ACCEPT: "on" }), false);
+  assert.equal(autoAcceptOn({ ...ON, SUBJECTS_PROPOSE: "on", SUBJECTS_AUTO_ACCEPT: "on" }), true);
 });
 
 test("the step never throws: a failing database or a failing proposal is counted and swallowed", async () => {
@@ -446,7 +467,7 @@ test("the step never throws: a failing database or a failing proposal is counted
   console.error = () => {};
   try {
     await afterSubjects({ ...ON, DB: broken }, { id, content: "Pip", neighbours: [], now, counters });
-    await afterSubjects({ ...app.env, ...ON }, { id, content: "Wren", neighbours: [], hint: { name: "Wren", kind: "pet" }, now, counters, propose: async () => { throw new Error("no"); } });
+    await afterSubjects({ ...app.env, ...ON, SUBJECTS_PROPOSE: "on" }, { id, content: "Wren", neighbours: [], hint: { name: "Wren", kind: "pet" }, now, counters, propose: async () => { throw new Error("no"); } });
   } finally {
     console.error = quiet;
   }

@@ -14,7 +14,7 @@ import { DAY, indexAll, row, rows, seed, storeOf } from "./helpers/maintenance.j
 import { about, addSubject, device } from "./helpers/subjects.js";
 import { NEW_FACT, NEW_WINS, OLD_FACT, put, QUIET, scriptModel } from "./helpers/write.js";
 
-const ALL = { SUBJECTS: "on", SUBJECTS_AUTO: "on", SUBJECTS_HINT_MENTIONS: "1", SUBJECTS_BRIEFS: "on" };
+const ALL = { SUBJECTS: "on", SUBJECTS_AUTO: "on", SUBJECTS_PROPOSE: "on", SUBJECTS_HINT_MENTIONS: "1", SUBJECTS_BRIEFS: "on" };
 const SECRET = "Dana stays at the cottage when she is sick.";
 const blocks = (prompt) => [...prompt.matchAll(/<memory id="([^"]+)" date="([^"]+)">\n([\s\S]*?)\n<\/memory>/g)].map((m) => ({ id: m[1], text: m[3] }));
 
@@ -426,4 +426,16 @@ test("a closed device is not told when a brief was built or why it is stale, the
     assert.equal(s.stale_reason, "members_changed");
     assert.equal(s.built_at, null);
   }
+});
+
+test("the backup finds a cited member that was deprecated, so a settled clash's loser leaves the brief", async () => {
+  const { app, cottage, m } = await world();
+  assert.deepEqual(await clearIneligible(app.env, { now: () => app.clock.t }), []);
+  const versions = async () => (await app.env.DB.prepare("SELECT COUNT(*) AS n FROM memory_versions WHERE memory_id = ? AND TRIM(COALESCE(json_extract(snapshot, '$.body'), '')) <> ''").bind(cottage).first()).n;
+  const before = await versions();
+  assert.ok(before > 0, "the card has an earlier brief in its history");
+  await app.env.DB.prepare("UPDATE memories SET status = 'deprecated' WHERE id = ?").bind(m).run();
+  assert.deepEqual(await clearIneligible(app.env, { now: () => app.clock.t }), [cottage]);
+  assert.equal(await versions(), 0, "a deprecation purges the card's brief history, as a trashed member does");
+  assert.equal((await app.env.DB.prepare("SELECT COUNT(*) AS n FROM links WHERE source_id = ? AND link_type = 'derived_from'").bind(cottage).first()).n, 0);
 });

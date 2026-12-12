@@ -28,7 +28,7 @@
 import { auditStatement } from "../audit.js";
 import { createStore } from "../memory/store.js";
 import { BRIEF_FORMAT, buildBrief, checkBrief, MAX_IDS, MAX_LINES, memberHash, NEWEST_MEMBERS, OLDEST_MEMBERS, renderBrief, withBrief } from "../subjects/brief.js";
-import { briefsOn } from "../subjects/auto.js";
+import { briefsOn, proposeOn } from "../subjects/auto.js";
 import { nameOf } from "../subjects/store.js";
 import { auditRow, CLEAR_COST, CLEARED, clearIneligible } from "../subjects/clear.js";
 import { indexMemories } from "../search/indexer.js";
@@ -61,7 +61,9 @@ export const STALE_AFTER = 3;
 const OUTAGE_AFTER = 2;
 const PARALLEL = 4;
 
-const MEMBER_LIVE = "m.deleted_at IS NULL AND m.valid_until IS NULL AND m.status <> 'pending'";
+// A deprecated memory is closed history, as recall treats it, so it never feeds a brief or counts as a member: the loser of a settled clash
+// drops out and the next build is from what is left.
+const MEMBER_LIVE = "m.deleted_at IS NULL AND m.valid_until IS NULL AND m.status NOT IN ('pending', 'deprecated')";
 // A memory that has an about link to a private subject.
 const IN_PRIVATE = "EXISTS (SELECT 1 FROM links l2 JOIN subjects p ON p.id = l2.target_id WHERE l2.source_id = m.id AND l2.link_type = 'about' AND p.scope = 'private')";
 
@@ -190,10 +192,12 @@ const byTurn = (a, b) => {
 };
 
 /**
- * @returns {Promise<{skipped?: string, refused?: string, candidates: number, built: number, stale: number, failed: number, conflicts: number, retired: number, cleared: number, pinned: number, remaining: number, indexed?: number, index_failed?: boolean}>}
+ * @returns {Promise<{skipped?: string, refused?: string, retire?: string, candidates: number, built: number, stale: number, failed: number, conflicts: number, retired: number, cleared: number, pinned: number, remaining: number, indexed?: number, index_failed?: boolean}>}
  */
 export async function briefsStep(env, { now, budget }) {
   const out = { candidates: 0, built: 0, stale: 0, failed: 0, conflicts: 0, retired: 0, cleared: 0, pinned: 0, remaining: 0 };
+  // Retiring is part of making subjects, so a run with proposals off says so instead of a retired count that looks like nothing was old enough.
+  if (!proposeOn(env)) out.retire = "off";
   // The nightly clear step ("clear", the first step of the run) has done this already, so here it is one read that finds nothing. It stays
   // for a run that picks only this step, and for a card that lost its brief's right to stay during the run. It does not depend on a switch:
   // the routes blank a brief the moment its text must go, and this catches what they could not. Pinned and retired subjects are cleared too.
@@ -248,7 +252,8 @@ export async function briefsStep(env, { now, budget }) {
     const members = newest.get(row.id) ?? [];
     const hash = await hashOf(row, members);
     // The 60 days run from the last status change (accepting a proposal sets updated_at), not from when the subject was first made.
-    if (RETIRABLE_KINDS.has(row.kind) && (live.get(row.id) ?? 0) < RETIRE_BELOW && now() - Math.max(row.created_at, row.updated_at) > RETIRE_AFTER_MS) {
+    // Only while SUBJECTS_PROPOSE is on. With it off nothing is retired by the system, whoever made the subject.
+    if (proposeOn(env) && RETIRABLE_KINDS.has(row.kind) && (live.get(row.id) ?? 0) < RETIRE_BELOW && now() - Math.max(row.created_at, row.updated_at) > RETIRE_AFTER_MS) {
       if (out.retired < MAX_RETIRES && has(RETIRE_COST + BUILD_COST)) {
         const started = now();
         await env.DB.batch([

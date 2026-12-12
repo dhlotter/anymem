@@ -16,8 +16,8 @@ import { clusterPreview } from "./subjects/cluster-routes.js";
 import { createDevice, listDevices, revokeDevice, setDevicePrivate } from "./devices.js";
 import { HttpError, errorResponse, json, notFound } from "./http.js";
 import { append, forget, getEntry, getLinks, history, link, listEntries, restore, setStatus, undo, unlink, update } from "./memory/routes.js";
-import { assignApply, assignPreview } from "./subjects/assign-routes.js";
-import { createSubject, getSubject, listSubjects, updateSubject } from "./subjects/routes.js";
+import { assignApply, assignPreview, unlinkedPage } from "./subjects/assign-routes.js";
+import { createSubject, foldSubject, getSubject, listSubjects, updateSubject } from "./subjects/routes.js";
 import { acceptSubject, dismissSubject } from "./subjects/proposal-routes.js";
 import { harnessRoute, importRoute, questionsRoute, reindexRoute } from "./admin/routes.js";
 import { extractRoute } from "./extract/extract.js";
@@ -59,6 +59,7 @@ const ROUTES = [
   { method: "GET", path: "/links", browser: true, handler: getLinks },
   { method: "POST", path: "/subject", admin: true, browserWrite: true, writes: true, handler: createSubject },
   { method: "POST", path: "/subject/update", admin: true, browserWrite: true, writes: true, handler: updateSubject },
+  { method: "POST", path: "/subject/fold", admin: true, writes: true, handler: foldSubject },
   { method: "POST", path: "/subject/accept", admin: true, browserWrite: true, writes: true, handler: acceptSubject },
   { method: "POST", path: "/subject/dismiss", admin: true, browserWrite: true, writes: true, handler: dismissSubject },
   { method: "GET", path: "/subjects", browser: true, handler: listSubjects },
@@ -66,6 +67,7 @@ const ROUTES = [
   { method: "GET", path: "/recall", browser: true, model: true, handler: getRecall },
   { method: "GET", path: "/admin/subjects/assign-preview", admin: true, handler: assignPreview },
   { method: "POST", path: "/admin/subjects/assign-apply", admin: true, writes: true, handler: assignApply },
+  { method: "GET", path: "/admin/subjects/unlinked", admin: true, handler: unlinkedPage },
   { method: "POST", path: "/admin/reindex", admin: true, handler: reindexRoute },
   { method: "POST", path: "/admin/questions", admin: true, handler: questionsRoute },
   { method: "POST", path: "/admin/harness", admin: true, handler: harnessRoute },

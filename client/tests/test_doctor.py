@@ -71,6 +71,7 @@ class FakeWorker:
             "backup": {"ok": True, "backups": [], "latest": {"day": date.today().isoformat(), "entries": 42, "size": 1000, "key": "k"}},
             "subjects": api.ApiError(404, "not found"),  # GET /subjects: an older Worker has no such route
             "rules": {"ok": True, "entries": [], "next_cursor": None},  # GET /list for the rules line: none by default
+            "unlinked": api.ApiError(404, "not found"),  # GET /admin/subjects/unlinked: an older Worker has no such route
             "stats": {"count": 42, "by_status": {"active": 40, "canonical": 2}, "unvectorized": 2, "unclassified": 5,
                       "capture": {"accepted": 3, "rejected": 1, "reasons": {"secret": 1}}, "last_run": {"job": "nightly", "ok": True, "summary": {}}},
         }
@@ -130,6 +131,8 @@ class FakeWorker:
             return self._answer(self.b["backup"])
         if path == "/subjects":
             return self._answer(self.b["subjects"])
+        if path.startswith("/admin/subjects/unlinked"):
+            return self._answer(self.b["unlinked"])
         if path.startswith("/list?"):
             self.queries.append(parse_qs(urlsplit(path).query))
             return self._answer(self.b["rules"])
@@ -454,6 +457,30 @@ check("subjects: auto off is said", status(checks, "subjects").detail == "0 acti
 w = FakeWorker(subjects={"ok": True, "subjects": []}, stats=dict(STATS_OFF, subjects_on=False, subjects_auto=True))
 checks, rc, out = scenario("subjects auto set, subjects off", w)
 check("subjects: auto set while SUBJECTS is off says it does nothing", "auto set but SUBJECTS is off, so it does nothing" in status(checks, "subjects").detail)
+w = FakeWorker(subjects={"ok": True, "subjects": []}, stats=dict(STATS_OFF, subjects_on=True, subjects_auto=True, subjects_propose=False, subjects_briefs=True))
+checks, rc, out = scenario("subjects proposals off", w)
+check("subjects: proposals off is said", status(checks, "subjects").detail == "0 active, 0 proposed, 0 stale, 0 private, auto on, proposals off, briefs on")
+w = FakeWorker(subjects={"ok": True, "subjects": []}, stats=dict(STATS_OFF, subjects_on=True, subjects_auto=True, subjects_propose=True, subjects_auto_accept=True))
+checks, rc, out = scenario("subjects proposals on", w)
+check("subjects: proposals on is said before auto accept", status(checks, "subjects").detail == "0 active, 0 proposed, 0 stale, 0 private, auto on, proposals on, accepts named things")
+w = FakeWorker(subjects={"ok": True, "subjects": []}, stats=dict(STATS_OFF, subjects_on=True, subjects_auto=True, subjects_propose=False, subjects_auto_accept=True))
+checks, rc, out = scenario("subjects auto accept set, proposals off", w)
+check("subjects: auto accept is not claimed while proposals are off", status(checks, "subjects").detail == "0 active, 0 proposed, 0 stale, 0 private, auto on, proposals off")
+w = FakeWorker(subjects={"ok": True, "subjects": []}, stats=dict(STATS_OFF, subjects_on=False), unlinked={"ok": True, "count": 140, "since_group": None, "memories": []})
+checks, rc, out = scenario("grouping with SUBJECTS off", w)
+check("grouping: no line while SUBJECTS is off, and the route is not asked", not any(c.name == "grouping" for c in checks) and not any(c[1].startswith("/admin/subjects/unlinked") for c in w.calls))
+w = FakeWorker(subjects={"ok": True, "subjects": []}, stats=dict(STATS_OFF, subjects_on=True), unlinked={"ok": True, "count": 140, "since_group": {"at": 5, "count": 30}, "memories": []})
+checks, rc, out = scenario("grouping", w)
+check("grouping: the unlinked count and the count since the last run, as info", status(checks, "grouping").status == "info"
+      and status(checks, "grouping").detail.startswith("140 memories have no subject, 30 of them since your last grouping run.") and rc == 0
+      and ("GET", "/admin/subjects/unlinked?limit=1", None) in w.calls)
+w = FakeWorker(subjects={"ok": True, "subjects": []}, stats=dict(STATS_OFF, subjects_on=True), unlinked={"ok": True, "count": 12, "since_group": None, "memories": []})
+checks, rc, out = scenario("grouping never run", w)
+check("grouping: a store never grouped says so", status(checks, "grouping").detail.startswith("12 memories have no subject, and no grouping run yet."))
+for label, answer in (("older Worker", api.ApiError(404, "not found")), ("device token", api.ApiError(403, "admin only")), ("network", api.NetworkError("reset")), ("odd shape", {"ok": True})):
+    w = FakeWorker(stats=dict(STATS_OFF, subjects_on=True), unlinked=answer)
+    checks, rc, out = scenario("grouping " + label, w)
+    check("grouping (%s): no line at all, exit 0" % label, not any(c.name == "grouping" for c in checks) and rc == 0)
 for label, answer in (("stats error", api.ApiError(500, "boom")), ("stats network", api.NetworkError("reset")), ("stats odd shape", ["not", "a", "dict"]), ("flag not a boolean", dict(STATS_OFF, subjects_auto="on"))):
     w = FakeWorker(subjects={"ok": True, "subjects": []}, stats=answer)
     checks, rc, out = scenario("subjects " + label, w)

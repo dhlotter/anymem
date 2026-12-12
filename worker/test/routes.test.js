@@ -57,7 +57,7 @@ test("GET /stats on an empty store", async () => {
   const app = await createApp();
   const res = await app.call("/stats");
   assert.deepEqual(res.json, { count: 0, by_status: {}, by_origin: {}, unvectorized: 0, unclassified: 0, subjects_on: false, subjects_auto: false, subjects_briefs: false,
-    brief_model: null, subjects_auto_accept: false, last_run: null, ...EMPTY_COUNTERS });
+    brief_model: null, subjects_auto_accept: false, subjects_propose: false, last_run: null, ...EMPTY_COUNTERS });
 });
 
 test("GET /stats reports the auto accept switch and a trimmed brief model when they are set", async () => {

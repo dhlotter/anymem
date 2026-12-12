@@ -160,6 +160,11 @@ export async function clearBeforeLink(env, { source, target, now, ctx }) {
   return isPrivate;
 }
 
+// A cited memory that is gone, trashed, closed or (for a shared card) private. extra widens the test.
+const GONE = (extra) => `EXISTS (SELECT 1 FROM links l LEFT JOIN memories m ON m.id = l.target_id
+  WHERE l.source_id = s.id AND l.link_type = 'derived_from'
+    AND (${extra === "1" ? "" : `${extra} OR `}m.id IS NULL OR m.deleted_at IS NOT NULL OR m.valid_until IS NOT NULL OR (s.scope <> 'private' AND ${IN_PRIVATE("m.id")})))`;
+
 /**
  * Find the cards that cite a memory that may no longer feed them, and blank them. A cited memory may not feed a card when it is
  * trashed, replaced, gone, or (for a shared card) has an about link to a private subject. A memory that was only added to the
@@ -174,9 +179,7 @@ export async function clearIneligible(env, { now, room, only, ctx, limit = MAX_C
   const { results } = await env.DB
     .prepare(
       `SELECT s.id, s.slug, c.description, c.content, ${QUESTION_VECTORS("s.id")} AS qvec FROM subjects s JOIN memories c ON c.id = s.id
-       WHERE ${only ? "s.id = ? AND " : ""}EXISTS (SELECT 1 FROM links l LEFT JOIN memories m ON m.id = l.target_id
-                     WHERE l.source_id = s.id AND l.link_type = 'derived_from'
-                       AND (m.id IS NULL OR m.deleted_at IS NOT NULL OR m.valid_until IS NOT NULL OR (s.scope <> 'private' AND ${IN_PRIVATE("m.id")})))
+       WHERE ${only ? "s.id = ? AND " : ""}(${GONE("1")} OR ${GONE("m.status = 'deprecated'")})
        ORDER BY s.id LIMIT ?`,
     )
     .bind(...(only ? [only] : []), limit)

@@ -251,8 +251,8 @@ function namesIn(text) {
 
 // ---------------------------------------------------------------- the checks
 
-/** True when a member is no longer a current memory: trashed, closed by a newer one, or not accepted yet. */
-const notCurrent = (m) => m.deleted_at != null || m.valid_until != null || m.superseded_by != null || m.status === "pending";
+/** True when a member is no longer a current memory: trashed, closed by a newer one, deprecated, or not accepted yet. */
+const notCurrent = (m) => m.deleted_at != null || m.valid_until != null || m.superseded_by != null || m.status === "pending" || m.status === "deprecated";
 
 /** The words of a heading and a bullet are not part of what a line says. */
 const cleanText = (text) =>

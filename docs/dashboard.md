@@ -46,7 +46,7 @@ The Links section lists every live link of the open memory, read from `GET /link
 
 ## Subjects
 
-A subject is a thing memories are about. Its card is an ordinary memory that holds the brief, and a row in the subjects table holds its kind, status, scope, fields and aliases. The Subjects screen reads `GET /subjects` with the kind, status, scope and name filters of the headers, sorts the answer on the page, and shows one row a subject. The address keeps the filters and the open subject, for example `#/subjects?kind=pet&subject=pip`.
+A subject is a thing memories are about. Its card is an ordinary memory that holds the brief, and a row in the subjects table holds its kind, status, scope, fields and aliases. The Subjects screen reads `GET /subjects` with the kind, status, scope and name filters of the headers, sorts the answer on the page, and shows one row a subject. The address keeps the filters and the open subject, for example `#/subjects?kind=pet&subject=pip`. With no status picked (Not retired) the screen shows every subject except retired ones, and the count line says how many it hid. When every subject is retired it says so instead of No subjects yet. Pick `all` under Status to see them.
 
 1. **The subject drawer.** A row opens `GET /subject` in the same kind of drawer as a memory. It shows the name and slug, the kind, status and scope, the brief as plain text (never rendered as markup), when the brief was built, whether anymem or you wrote it, and the reason in plain words when it is out of date, the fields each with when it was confirmed, the aliases, the members as a table, and the card memory's links in the Links section described above, without buttons. A row of the members table opens that memory in the memory drawer on top of the subject. Escape closes the memory first, and the next Escape closes the subject.
 2. **Scope.** A Shared and Private toggle sends `POST /subject/update` with the new scope. Only the admin token and a browser login may change it, and a refusal puts the toggle back and says why. A private subject is hidden from a device whose `allow_private` flag is off, together with its card and the memories that are only about private subjects.
@@ -55,7 +55,7 @@ A subject is a thing memories are about. Its card is an ordinary memory that hol
 5. **New subject.** The button opens a form with kind, name, slug and brief and posts `POST /subject`. The slug is 2 to 40 lowercase letters and numbers with single dashes, checked in the page and again by the Worker, which refuses a slug that is taken. A new subject opens in its drawer.
 6. **Subjects in the memory drawer.** A memory shows a Subjects row of chips when it has an `about` link to a card. Each chip opens the subject. The page reads `GET /subjects` to know which links end at a card, and leaves the row out when the Worker has no such route.
 
-Adding a memory to a subject is a link of type `about` from the memory to the card, made with the Link button in the memory drawer. With `SUBJECTS_AUTO` on, the Worker also links new memories by itself and proposes subjects, and with `SUBJECTS_BRIEFS` on as well it writes briefs, see [subjects](subjects.md).
+Adding a memory to a subject is a link of type `about` from the memory to the card, made with the Link button in the memory drawer. With `SUBJECTS_AUTO` on, the Worker also links new memories by itself, with `SUBJECTS_PROPOSE` on as well it proposes subjects, and with `SUBJECTS_BRIEFS` on as well it writes briefs, see [subjects](subjects.md).
 
 ### Subjects waiting for you
 

@@ -238,6 +238,11 @@ export function createSubjectStore(db, now = Date.now) {
       // A changed brief was written by a person, so it is pinned too, unless the same request says otherwise.
       const written = f.brief !== undefined && brief !== cur.body.trim();
       const fieldsIn = written ? withPin(f.fields, brief) : f.fields;
+      // The person's brief replaces whatever the nightly build failed on, and the nightly step never looks at a pinned subject again, so
+      // the failure goes now: a stale subject is active again and its reason is cleared.
+      // The promotion is decided in the UPDATE, so a retire that lands between this read and the write is not undone.
+      const promote = written && f.status === undefined;
+      if (written) set.stale_reason = "";
       const fieldsNow = fieldsIn === undefined ? JSON.parse(cur.fields) : mergeFields(kind, JSON.parse(cur.fields), fieldsIn, at);
       if (fieldsIn !== undefined) set.fields = JSON.stringify(fieldsNow);
       if (rekind) {
@@ -260,7 +265,8 @@ export function createSubjectStore(db, now = Date.now) {
       const guarded = rekind || fieldsIn !== undefined;
       const plain = columns.filter((c) => c !== "kind");
       const guard = guarded ? ", kind = CASE WHEN kind = ? AND fields = ? THEN ? ELSE NULL END" : "";
-      const save = db.prepare(`UPDATE subjects SET ${plain.map((c) => `${c} = ?`).join(", ")}${guard} WHERE id = ?`).bind(...plain.map((c) => set[c]), ...(guarded ? [cur.kind, cur.fields, kind] : []), id);
+      const lift = promote ? ", status = CASE WHEN status = 'stale' THEN 'active' ELSE status END" : "";
+      const save = db.prepare(`UPDATE subjects SET ${plain.map((c) => `${c} = ?`).join(", ")}${lift}${guard} WHERE id = ?`).bind(...plain.map((c) => set[c]), ...(guarded ? [cur.kind, cur.fields, kind] : []), id);
       // A dismissed proposal that comes back turns into a shared subject, so evidence memories that have a private link since lose their link first.
       // A private subject that turns shared the same: its members that also belong to another private subject lose the system's link to it.
       const first = [];
@@ -282,6 +288,65 @@ export function createSubjectStore(db, now = Date.now) {
       // A dismissed proposal still has a pending card. Bringing the subject back makes the card active too, or recall would never offer it.
       if (f.status === "active" && (await db.prepare("SELECT status FROM memories WHERE id = ?").bind(id).first())?.status === "pending") await memories.setStatus(id, "active");
       return get(id);
+    },
+
+    /**
+     * Fold FROM into INTO in one batch: every about link to FROM is copied to INTO with its author and its time, FROM's aliases join
+     * INTO's, and FROM is retired. Both must be in use and of one scope. The batch checks both rows again as it writes, so a scope,
+     * status or alias change between the read and the write fails the whole fold (409 stale_update) and changes nothing.
+     * @returns {Promise<{moved: number, aliases: string[]}>} how many links INTO gained, and the aliases that moved
+     */
+    async fold(fromId, intoId) {
+      if (fromId === intoId) throw badRequest("FROM and INTO are the same subject.", "same_subject");
+      const [from, into] = [await row("id", fromId), await row("id", intoId)];
+      if (!from || !into) throw notFound("No subject with that id or slug.");
+      // A card still pending is a proposal whatever its row says, and links to a proposal never count as shared (subjects/private.js),
+      // so copying them onto a real subject would show members a closed device may not see.
+      const pending = (await db.prepare("SELECT id FROM memories WHERE id IN (?, ?) AND status = 'pending'").bind(fromId, intoId).all()).results.map((r) => r.id);
+      for (const s of [from, into]) {
+        if (!["active", "stale"].includes(s.status) || pending.includes(s.id)) throw conflict(`${s.slug} is ${pending.includes(s.id) ? "a proposal" : s.status}, not in use. Accept or bring it back first.`, "not_in_use");
+      }
+      // A shared subject that took in a private one's members would show them to every device.
+      if (from.scope !== into.scope) throw conflict(`${from.slug} is ${from.scope} and ${into.slug} is ${into.scope}. Make their scopes match first.`, "scope_mismatch");
+      const have = JSON.parse(into.aliases);
+      // The aliases move. The name and slug do not, because a short name such as play would link every memory that says it.
+      const moved = JSON.parse(from.aliases).filter((a) => !have.includes(a));
+      if (have.length + moved.length > MAX_ALIASES) throw badRequest(`${into.slug} would have ${have.length + moved.length} aliases and a subject takes at most ${MAX_ALIASES}. Remove some first.`, "bad_alias");
+      const at = now();
+      // A row that changed since it was read gets a NULL kind, which the NOT NULL constraint refuses, so the batch rolls back.
+      const still = (s) =>
+        db.prepare(
+          `UPDATE subjects SET kind = CASE WHEN scope = ? AND status IN ('active', 'stale') AND aliases = ?
+             AND EXISTS (SELECT 1 FROM memories c WHERE c.id = subjects.id AND c.deleted_at IS NULL AND c.status <> 'pending') THEN kind ELSE NULL END WHERE id = ?`,
+        ).bind(s.scope, s.aliases, s.id);
+      try {
+        const res = await db.batch([
+          still(from),
+          still(into),
+          // Author and time come along, so a fold of links the system made is not a person's grouping run, and a link the person
+          // removed from INTO before (a rejection) is not made again.
+          db.prepare(
+            `INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence)
+             SELECT l.source_id, ?, 'about', l.created_at, l.made_by, l.confidence FROM links l
+             WHERE l.target_id = ? AND l.link_type = 'about' AND l.source_id <> ?
+               AND NOT EXISTS (SELECT 1 FROM link_rejections r WHERE r.source_id = l.source_id AND r.target_id = ? AND r.link_type = 'about')`,
+          ).bind(intoId, fromId, intoId, intoId),
+          // A member the person linked to FROM keeps a person's link on INTO, even where the system had linked it there already, so the
+          // system can never shed it. It takes the time of the person's link, so the grouping watermark does not move to the system's.
+          db.prepare(
+            `UPDATE links SET made_by = 'user', confidence = NULL,
+               created_at = (SELECT f.created_at FROM links f WHERE f.source_id = links.source_id AND f.target_id = ? AND f.link_type = 'about')
+             WHERE target_id = ? AND link_type = 'about' AND made_by = 'system'
+               AND source_id IN (SELECT source_id FROM links WHERE target_id = ? AND link_type = 'about' AND made_by <> 'system')`,
+          ).bind(fromId, intoId, fromId),
+          db.prepare("UPDATE subjects SET aliases = ?, updated_at = ? WHERE id = ?").bind(JSON.stringify([...have, ...moved]), at, intoId),
+          db.prepare("UPDATE subjects SET status = 'retired', updated_at = ? WHERE id = ?").bind(at, fromId),
+        ]);
+        return { moved: res[2].meta.changes, aliases: moved };
+      } catch (err) {
+        if (/NOT NULL constraint failed: subjects\.kind/.test(String(err?.message))) throw conflict("A subject changed since it was read. Run fold again.", "stale_update");
+        throw err;
+      }
     },
 
     /**

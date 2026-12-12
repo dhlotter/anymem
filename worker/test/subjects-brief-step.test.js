@@ -15,7 +15,7 @@ import { createProposed } from "../subjects/propose.js";
 import { KINDS } from "../subjects/store.js";
 import { BRIEF_FORMAT, memberHash } from "../subjects/brief.js";
 
-const ON = { SUBJECTS: "on", SUBJECTS_AUTO: "on", SUBJECTS_HINT_MENTIONS: "1", SUBJECTS_BRIEFS: "on" };
+const ON = { SUBJECTS: "on", SUBJECTS_AUTO: "on", SUBJECTS_PROPOSE: "on", SUBJECTS_HINT_MENTIONS: "1", SUBJECTS_BRIEFS: "on" };
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
 
 /** A subject with its members, written straight to the store. @returns {Promise<{card: string, ids: string[]}>} */
@@ -116,6 +116,21 @@ test("a good brief is saved as a new version of the card, with derived_from link
   // undo goes back to the old brief
   await storeOf(app).undo(card);
   assert.equal((await row(app, card)).content, before);
+});
+
+test("a member deprecated after a settled clash drops out, and the brief is rebuilt without it", async () => {
+  const app = await world();
+  const { card, ids } = await subject(app, "pip", ["Pip weighs 12 kilos.", "Pip weighs 15 kilos."]);
+  model(app);
+  assert.equal((await run(app)).out.built, 1);
+  assert.match((await row(app, card)).body, /12 kilos/);
+  await storeOf(app).setStatus(ids[0], "deprecated");
+  app.clock.t += DAY;
+  assert.equal((await run(app)).out.built, 1, "the member change makes it a candidate again");
+  const body = (await row(app, card)).body;
+  assert.match(body, /15 kilos/);
+  assert.doesNotMatch(body, /12 kilos/);
+  assert.ok(blocks(app.prompts.at(-1)).every((b) => b.id !== ids[0]), "the deprecated memory is not shown to the model");
 });
 
 test("a subject whose members have not changed is left alone, a changed member makes it a candidate again", async () => {
@@ -583,6 +598,17 @@ test("a person, a pet and an asset are never retired for having few members, a p
   for (const s of faded) assert.equal((await subjectRow(app, s.card)).status, "retired");
 });
 
+test("with SUBJECTS_PROPOSE off a small old subject is not retired, and the step says retiring is off", async () => {
+  const { SUBJECTS_PROPOSE, ...off } = ON;
+  const app = await world(off);
+  const s = await subject(app, "old-project", ["One memory."], { kind: "project" });
+  app.clock.t += 61 * DAY;
+  model(app);
+  const { out } = await run(app);
+  assert.deepEqual([out.retired, out.retire], [0, "off"]);
+  assert.equal((await subjectRow(app, s.card)).status, "active");
+});
+
 test("a subject with fewer than 3 live members that is over 60 days old is retired, and nothing else is", async () => {
   const app = await world();
   const two = await subject(app, "oldtwo", ["Old two a.", "Old two b."], { kind: "topic" });
@@ -735,6 +761,30 @@ test("a brief a person writes through the API pins itself, and the nightly step 
   app.clock.t += DAY;
   assert.equal((await run(app)).out.built, 1);
   assert.match((await row(app, card)).body, /^Now\n- /);
+});
+
+test("a brief a person writes for a stale subject makes it active and clears the failure", async () => {
+  const app = await world();
+  const { card } = await subject(app, "pip", ["Pip weighs 12 kilos."]);
+  await app.env.DB.prepare("UPDATE subjects SET status = 'stale', stale_reason = 'uncited_number' WHERE id = ?").bind(card).run();
+  await post(app, "/subject/update", { slug: "pip", brief: "My own careful brief about Pip." });
+  const s = await subjectRow(app, card);
+  assert.deepEqual([s.status, s.stale_reason], ["active", ""]);
+  assert.equal(await pinOf(app, "pip"), "yes");
+});
+
+test("a retire that lands while a brief edit is in flight is not undone by the edit", async () => {
+  const app = await world();
+  const { card } = await subject(app, "pip", ["Pip weighs 12 kilos."]);
+  await app.env.DB.prepare("UPDATE subjects SET status = 'stale', stale_reason = 'uncited_number' WHERE id = ?").bind(card).run();
+  const realBatch = app.env.DB.batch.bind(app.env.DB);
+  app.env.DB.batch = async (statements) => {
+    app.env.DB.batch = realBatch;
+    await app.env.DB.prepare("UPDATE subjects SET status = 'retired' WHERE id = ?").bind(card).run(); // a second request retires it
+    return realBatch(statements);
+  };
+  await post(app, "/subject/update", { slug: "pip", brief: "My own careful brief about Pip." });
+  assert.equal((await subjectRow(app, card)).status, "retired");
 });
 
 test("a brief that is unchanged, empty or sent with its own pin value does not decide the pin by itself", async () => {
