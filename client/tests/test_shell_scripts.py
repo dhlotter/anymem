@@ -4,10 +4,12 @@ and a local git repo standing in for GitHub. No network, no real plugin, no cred
 `python3 client/tests/test_shell_scripts.py`, exits non-zero on failure."""
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 
@@ -113,17 +115,74 @@ boot = boot_dir / "bootstrap.sh"
 shutil.copy(BOOTSTRAP, boot)  # outside a clone, so the script fetches the repo instead of using one
 
 
-def run_boot(dest: Path, ref: str = ""):
+def make_release_dir(base: Path, version: str, body: str, corrupt_sha: bool = False) -> Path:
+    rdir = base / f"release-{version}-{'bad' if corrupt_sha else 'ok'}"
+    rdir.mkdir()
+    stage = rdir / f"anymem-{version}"
+    (stage / "skills" / "anymem" / "scripts").mkdir(parents=True)
+    (stage / "skills" / "anymem" / "scripts" / "init.py").write_text(
+        "import pathlib\nprint('ran ' + pathlib.Path(__file__).resolve().parents[3].joinpath('VERSION').read_text().strip())\n"
+    )
+    (stage / "VERSION").write_text(body + "\n")
+    archive = rdir / f"anymem-{version}.tar.gz"
+    with tarfile.open(archive, "w:gz") as tf:
+        tf.add(stage, arcname=f"anymem-{version}")
+    shutil.rmtree(stage)
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    if corrupt_sha:
+        digest = ("0" if digest[0] != "0" else "1") + digest[1:]
+    (rdir / "SHA256SUMS.txt").write_text(f"{digest}  {archive.name}\n")
+    return rdir
+
+
+def make_fake_gh(base: Path, fail_verify: bool = False) -> tuple[Path, Path]:
+    gbin = base / f"ghbin-{'fail' if fail_verify else 'ok'}"
+    gbin.mkdir()
+    log = base / f"gh-{'fail' if fail_verify else 'ok'}.log"
+    gh = gbin / "gh"
+    gh.write_text(
+        "#!/bin/sh\n"
+        f'echo "$@" >> "{log}"\n'
+        'if [ "$1" = "attestation" ] && [ "$2" = "--help" ]; then exit 0; fi\n'
+        'if [ "$1" = "attestation" ] && [ "$2" = "verify" ]; then\n'
+        f'  exit {1 if fail_verify else 0}\n'
+        "fi\n"
+        "exit 0\n"
+    )
+    gh.chmod(0o755)
+    return gbin, log
+
+
+def run_boot(dest: Path, ref: str = "", release_dir: Path | None = None, extra_bin: Path | None = None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("ANYMEM_")}
     env.update(ANYMEM_REPO=str(src), ANYMEM_HOME_DIR=str(dest), HOME=str(tmp / "boot-home"))
     if ref:
         env["ANYMEM_REF"] = ref
+    if release_dir is not None:
+        env["ANYMEM_RELEASE_BASE_URL"] = release_dir.as_uri()
+    if extra_bin is not None:
+        env["PATH"] = f"{extra_bin}:{env.get('PATH', os.defpath)}"
     p = subprocess.run(["bash", str(boot)], env=env, capture_output=True, text=True, timeout=120)
     return p.returncode, p.stdout + p.stderr
 
 
-rc, out = run_boot(tmp / "dest-default")
-check("from nothing the newest release tag is checked out, not the default branch", rc == 0 and "ran 2" in out)
+rel_ok = make_release_dir(tmp, "2.4.0", "2.4.0", corrupt_sha=False)
+rel_bad = make_release_dir(tmp, "2.4.0", "2.4.0", corrupt_sha=True)
+gh_ok_bin, gh_ok_log = make_fake_gh(tmp, fail_verify=False)
+gh_fail_bin, gh_fail_log = make_fake_gh(tmp, fail_verify=True)
+
+rc, out = run_boot(tmp / "dest-release-ok", release_dir=rel_ok, extra_bin=gh_ok_bin)
+check("default bootstrap downloads release archive, verifies SHA-256 and gh attestation, and runs init.py",
+      rc == 0 and "ran 2.4.0" in out and gh_ok_log.exists() and "attestation verify" in gh_ok_log.read_text())
+
+rc, out = run_boot(tmp / "dest-release-bad-sha", release_dir=rel_bad, extra_bin=gh_ok_bin)
+check("default bootstrap aborts on SHA-256 mismatch before extraction or init.py",
+      rc != 0 and "SHA-256 verification failed" in out and "ran " not in out and not (tmp / "dest-release-bad-sha").exists())
+
+rc, out = run_boot(tmp / "dest-release-bad-att", release_dir=rel_ok, extra_bin=gh_fail_bin)
+check("default bootstrap aborts when gh attestation verify fails",
+      rc != 0 and "Provenance attestation verification failed" in out and "ran " not in out and not (tmp / "dest-release-bad-att").exists())
+
 rc, out = run_boot(tmp / "dest-tag", ref="v1.0.0")
 check("ANYMEM_REF pins a named tag", rc == 0 and "ran 1" in out)
 rc, out = run_boot(tmp / "dest-main", ref="main")
