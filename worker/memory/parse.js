@@ -85,8 +85,12 @@ export const ADMIN_ORIGINS = ["profile", "person", "system", "import"];
 /** The tags only the admin token or a browser login may set: the core capsule tags and the canonical status. */
 export const adminOnlyTags = (tags) => tags.filter((t) => t === "status:canonical" || t === "capsule:core" || t.startsWith("capsule-slot:"));
 
-/** What makes an existing memory admin only: capsule tags or the canonical status. Takes an entry. */
-export const adminHeld = (e) => [...adminOnlyTags(e.tags), ...(e.status === "canonical" ? ["status:canonical"] : [])];
+/** What makes an existing memory admin only: an admin origin, capsule tags or the canonical status. Takes an entry. */
+export const adminHeld = (e) => [
+  ...(ADMIN_ORIGINS.includes(e.origin) ? [`origin ${e.origin}`] : []),
+  ...adminOnlyTags(e.tags),
+  ...(e.status === "canonical" ? ["status:canonical"] : []),
+];
 
 /** The 403 text for a device token that sends something it may not write. */
 export const adminOnlyMessage = (what) => `A device token cannot write ${what.join(", ")}. Only the admin token or a browser login can.`;
