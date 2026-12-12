@@ -214,12 +214,14 @@ test("routes need auth", async () => {
   }
 });
 
-test("the Worker version is 2.4.0 and matches package.json and the plugin manifest", () => {
+test("the Worker version matches all manifests and versioned docs", () => {
   const read = (rel) => JSON.parse(readFileSync(new URL(rel, import.meta.url), "utf8"));
-  assert.equal(VERSION, "2.4.0");
+  assert.match(VERSION, /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/);
+  assert.equal(read("../../.release-please-manifest.json")["."], VERSION);
   assert.equal(read("../package.json").version, VERSION);
   assert.equal(read("../../.claude-plugin/plugin.json").version, VERSION);
   assert.equal(read("../../.codex-plugin/plugin.json").version, VERSION);
+  assert.equal(read("../../gemini-extension.json").version, VERSION);
   for (const doc of ["../README.md", "../ARCHITECTURE.md"]) {
     assert.match(readFileSync(new URL(doc, import.meta.url), "utf8"), new RegExp(`^Version ${VERSION.replaceAll(".", "\\.")}[ .]`, "m"), doc);
   }

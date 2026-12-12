@@ -4,11 +4,16 @@ and a local git repo standing in for GitHub. No network, no real plugin, no cred
 `python3 client/tests/test_shell_scripts.py`, exits non-zero on failure."""
 from __future__ import annotations
 
+import hashlib
+import http.server
+import json
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
+import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -113,17 +118,120 @@ boot = boot_dir / "bootstrap.sh"
 shutil.copy(BOOTSTRAP, boot)  # outside a clone, so the script fetches the repo instead of using one
 
 
-def run_boot(dest: Path, ref: str = ""):
+def run_boot(dest: Path, ref: str = "", extra_env: dict | None = None, path_override: str | None = None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("ANYMEM_")}
     env.update(ANYMEM_REPO=str(src), ANYMEM_HOME_DIR=str(dest), HOME=str(tmp / "boot-home"))
     if ref:
         env["ANYMEM_REF"] = ref
+    if extra_env:
+        env.update(extra_env)
+    if path_override is not None:
+        env["PATH"] = path_override
     p = subprocess.run(["bash", str(boot)], env=env, capture_output=True, text=True, timeout=120)
     return p.returncode, p.stdout + p.stderr
 
 
-rc, out = run_boot(tmp / "dest-default")
-check("from nothing the newest release tag is checked out, not the default branch", rc == 0 and "ran 2" in out)
+# Local HTTP server serving a fake GitHub Release (anymem-2.4.0.tar.gz + SHA256SUMS.txt)
+rel_dir = tmp / "release-files"
+rel_dir.mkdir()
+stage = tmp / "release-stage" / "anymem-2.4.0"
+(stage / "skills" / "anymem" / "scripts").mkdir(parents=True)
+(stage / "VERSION").write_text("2.4.0\n")
+(stage / "skills" / "anymem" / "scripts" / "init.py").write_text(
+    "import pathlib\nprint('ran ' + pathlib.Path(__file__).resolve().parents[3].joinpath('VERSION').read_text().strip())\n")
+
+archive_path = rel_dir / "anymem-2.4.0.tar.gz"
+with tarfile.open(archive_path, "w:gz") as tf:
+    tf.add(stage, arcname="anymem-2.4.0")
+good_digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+(rel_dir / "SHA256SUMS.txt").write_text(f"{good_digest}  anymem-2.4.0.tar.gz\n")
+
+tampered_path = rel_dir / "anymem-2.4.0-tampered.tar.gz"
+tampered_path.write_bytes(archive_path.read_bytes() + b"tampered")
+
+
+class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(rel_dir), **kwargs)
+
+    def log_message(self, format, *args):
+        pass
+
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+port = server.server_address[1]
+base_url = f"http://127.0.0.1:{port}"
+(rel_dir / "latest.json").write_text(json.dumps({
+    "tag_name": "v2.4.0",
+    "assets": [
+        {"name": "anymem-2.4.0.tar.gz", "browser_download_url": f"{base_url}/anymem-2.4.0.tar.gz"},
+        {"name": "SHA256SUMS.txt", "browser_download_url": f"{base_url}/SHA256SUMS.txt"},
+    ],
+}))
+(rel_dir / "tampered.json").write_text(json.dumps({
+    "tag_name": "v2.4.0",
+    "assets": [
+        {"name": "anymem-2.4.0.tar.gz", "browser_download_url": f"{base_url}/anymem-2.4.0-tampered.tar.gz"},
+        {"name": "SHA256SUMS.txt", "browser_download_url": f"{base_url}/SHA256SUMS.txt"},
+    ],
+}))
+threading.Thread(target=server.serve_forever, daemon=True).start()
+
+# Build a PATH without real `gh` so we can deterministically test with and without gh.
+nogh_bin = tmp / "nogh-bin"
+nogh_bin.mkdir()
+for tool in ("bash", "python3", "curl", "tar", "gzip", "gunzip", "sha256sum", "shasum", "awk", "sed", "mktemp", "mkdir", "rm", "mv", "dirname", "git"):
+    found = shutil.which(tool)
+    if found:
+        os.symlink(found, nogh_bin / tool)
+
+gh_ok_bin = tmp / "gh-ok-bin"
+gh_ok_bin.mkdir()
+gh_log = tmp / "gh-calls.log"
+(gh_ok_bin / "gh").write_text(f"#!/bin/sh\necho \"$@\" >> {gh_log}\nexit 0\n")
+(gh_ok_bin / "gh").chmod(0o755)
+
+gh_fail_bin = tmp / "gh-fail-bin"
+gh_fail_bin.mkdir()
+(gh_fail_bin / "gh").write_text("#!/bin/sh\necho 'invalid attestation' >&2\nexit 1\n")
+(gh_fail_bin / "gh").chmod(0o755)
+
+try:
+    rc, out = run_boot(
+        tmp / "dest-release-nogh",
+        extra_env={"ANYMEM_RELEASE_API_URL": f"{base_url}/latest.json"},
+        path_override=str(nogh_bin),
+    )
+    check("from nothing without gh downloads verified release archive and runs init.py", rc == 0 and "ran 2.4.0" in out)
+
+    rc, out = run_boot(
+        tmp / "dest-release-gh",
+        extra_env={"ANYMEM_RELEASE_API_URL": f"{base_url}/latest.json"},
+        path_override=f"{gh_ok_bin}:{nogh_bin}",
+    )
+    gh_called = gh_log.exists() and "attestation verify" in gh_log.read_text() and "--repo dhlotter/anymem" in gh_log.read_text()
+    check("when gh is available, bootstrap verifies provenance attestation before running init.py", rc == 0 and "ran 2.4.0" in out and gh_called)
+
+    dest_tampered = tmp / "dest-tampered"
+    rc, out = run_boot(
+        dest_tampered,
+        extra_env={"ANYMEM_RELEASE_API_URL": f"{base_url}/tampered.json"},
+        path_override=str(nogh_bin),
+    )
+    check("tampered release archive is rejected on SHA-256 mismatch before extraction",
+          rc != 0 and "SHA-256 verification failed" in out and "ran 2.4.0" not in out and not dest_tampered.exists())
+
+    dest_bad_attest = tmp / "dest-bad-attest"
+    rc, out = run_boot(
+        dest_bad_attest,
+        extra_env={"ANYMEM_RELEASE_API_URL": f"{base_url}/latest.json"},
+        path_override=f"{gh_fail_bin}:{nogh_bin}",
+    )
+    check("failed gh attestation verify aborts before extraction and init.py",
+          rc != 0 and "Provenance attestation verification failed" in out and "ran 2.4.0" not in out and not dest_bad_attest.exists())
+finally:
+    server.shutdown()
+
 rc, out = run_boot(tmp / "dest-tag", ref="v1.0.0")
 check("ANYMEM_REF pins a named tag", rc == 0 and "ran 1" in out)
 rc, out = run_boot(tmp / "dest-main", ref="main")
