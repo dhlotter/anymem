@@ -173,5 +173,49 @@ with mock.patch.object(api, "request", worker_reply(secret)):
 del os.environ["ANYMEM_TOKEN"]
 check("connect warns when the environment still overrides the token it just saved, and prints neither value", rc == 0 and "token comes from the environment" in err and "env-token-value" not in out + err and secret not in out + err)
 
+# connect clearing stale Access keys does one atomic 0600 write under umask(0o022)
+e_atomic = Env()
+cfg_dir = config.config_dir()
+cfg_dir_str = str(cfg_dir)
+canary = "sk-canary-connect-" + "c" * 16
+config.write_file({"url": "https://old.example", "token": "old-tok", "access_client_id": "stale-id", "access_client_secret": "stale-sec", "credential_command": "echo keep"})
+audit_findings = []
+audit_active = [True]
+
+
+def _connect_audit_hook(event, args):
+    if not audit_active[0]:
+        return
+    if event == "os.chmod":
+        if isinstance(args[0], int):
+            cur_mode = stat.S_IMODE(os.fstat(args[0]).st_mode)
+            if (cur_mode & 0o077) != 0:
+                audit_findings.append(f"pre-fchmod mode={oct(cur_mode)} fd={args[0]}")
+            return
+        fp = Path(os.fsdecode(args[0]))
+        if str(fp).startswith(cfg_dir_str) and fp.is_file():
+            cur_mode = stat.S_IMODE(os.stat(fp).st_mode)
+            if (cur_mode & 0o077) != 0 and canary in fp.read_text(encoding="utf-8", errors="ignore"):
+                audit_findings.append(f"pre-chmod mode={oct(cur_mode)} path={fp.name}")
+    elif event == "open":
+        if not isinstance(args[0], int) and Path(os.fsdecode(args[0])) == cfg_dir / "config.json" and args[1] and "w" in str(args[1]):
+            audit_findings.append(f"direct non-atomic open(mode={args[1]!r}) on config.json")
+
+
+sys.addaudithook(_connect_audit_hook)
+old_umask = os.umask(0o022)
+try:
+    with mock.patch.object(api, "request", worker_reply(canary)):
+        rc, out, err = capture(connect.run, args(url="https://no-access.example", token=canary))
+finally:
+    audit_active[0] = False
+    os.umask(old_umask)
+
+after = config.read_file()
+check("connect clears stale Access keys atomically with mode 0600 and preserves other keys",
+      rc == 0 and after == {"url": "https://no-access.example", "token": canary, "credential_command": "echo keep"}
+      and mode(config.config_file()) == 0o600 and audit_findings == []
+      and [p.name for p in cfg_dir.iterdir()] == ["config.json"])
+
 print("ok" if not failures else "%d failed" % len(failures))
 sys.exit(1 if failures else 0)
