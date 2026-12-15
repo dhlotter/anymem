@@ -19,7 +19,7 @@ Subjects are made in session. You and your agent decide what is a subject, and t
 13. **Review fixes.** The unlinked route reads a page's tags in one bind, so a page of more than 100 memories no longer fails on D1's parameter limit, and its cursor keeps the page's window and survives any id. A link to a subject whose card is in the trash no longer counts as a grouping run. Its page cuts each field to 300 characters. A brief stops citing a memory once it is deprecated, both at the nightly clear and at save time. The clash commands quote the ids and put them after `--`.
 
 14. **A retired or trashed shared subject no longer un-hides a private member.** A memory in a private subject and in a shared one is shown to a closed device only while the shared subject is in use. A retired subject, one whose card is in the trash, and a pending proposal keep their links as history and grant no reads, so a fold or a retirement cannot publish a private member.
-15. **A brief save refuses a cited memory that went meanwhile.** The save batch checks that none of the memories the brief cites was deprecated, replaced or trashed since the check ran. If one was, the batch rolls back, the step counts a conflict and the subject is tried again the next night, instead of waiting for the nightly clear.
+15. **A brief save refuses a cited memory that went meanwhile.** The save batch checks that none of the memories the brief cites was deprecated, replaced or trashed since the check ran, or for a shared subject has joined a private subject. If one has, the batch rolls back, the step counts a conflict and the subject is tried again the next night, instead of waiting for the nightly clear.
 
 ## [2.4.0] 2026-12-07
 
