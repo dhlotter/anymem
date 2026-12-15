@@ -18,7 +18,10 @@ export const SEES_PRIVATE_SQL = "EXISTS (SELECT 1 FROM devices WHERE id = ? AND 
 const PROPOSAL = (t) => `(${t}.status = 'proposed' OR EXISTS (SELECT 1 FROM memories pc WHERE pc.id = ${t}.id AND pc.status = 'pending'))`;
 // The memory is the card of a private subject or of a proposal, or it has an about link to a private subject and none to a shared one.
 const ABOUT = (col, cond) => `EXISTS (SELECT 1 FROM links l JOIN subjects s ON s.id = l.target_id WHERE l.source_id = ${col} AND l.link_type = 'about' AND ${cond})`;
-const HIDDEN_FOR = (col) => `NOT ${SEES_PRIVATE_SQL} AND (EXISTS (SELECT 1 FROM subjects c WHERE c.id = ${col} AND (c.scope = 'private' OR ${PROPOSAL("c")})) OR (${ABOUT(col, "s.scope = 'private'")} AND NOT ${ABOUT(col, `s.scope <> 'private' AND NOT ${PROPOSAL("s")}`)}))`;
+// A shared subject only un-hides a member that also belongs to a private one while it is in use: active or stale, its card neither pending nor
+// trashed. A retired or trashed shared subject keeps its links as history, and a link nobody can see must not be the thing that makes a private member readable.
+const SHARES = (t) => `${t}.scope <> 'private' AND ${t}.status IN ('active', 'stale') AND NOT EXISTS (SELECT 1 FROM memories sc WHERE sc.id = ${t}.id AND (sc.status = 'pending' OR sc.deleted_at IS NOT NULL))`;
+const HIDDEN_FOR = (col) => `NOT ${SEES_PRIVATE_SQL} AND (EXISTS (SELECT 1 FROM subjects c WHERE c.id = ${col} AND (c.scope = 'private' OR ${PROPOSAL("c")})) OR (${ABOUT(col, "s.scope = 'private'")} AND NOT ${ABOUT(col, SHARES("s"))}))`;
 const HIDDEN_SQL = `SELECT j.value AS id FROM json_each(?) j WHERE ${HIDDEN_FOR("j.value")}`;
 
 /**

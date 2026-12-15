@@ -166,6 +166,14 @@ async function buildOne(env, { now, store }, subject, shown) {
       reason: "brief",
       quiet: true,
       extra: [
+        // A cited memory that was deprecated, replaced or trashed after the check above must not be cited, and for a shared subject neither must one that joined a private subject. A NULL updated_at is refused by the
+        // NOT NULL constraint, so the whole batch rolls back (the same trick as the guards in memory/store.js), at no extra subrequest.
+        env.DB
+          .prepare(
+            `UPDATE memories SET updated_at = CASE WHEN EXISTS (SELECT 1 FROM memories m WHERE m.id IN (SELECT value FROM json_each(?))
+               AND (m.deleted_at IS NOT NULL OR m.valid_until IS NOT NULL OR m.superseded_by IS NOT NULL OR m.status IN ('pending', 'deprecated')${subject.scope === "private" ? "" : ` OR ${IN_PRIVATE}`})) THEN NULL ELSE updated_at END WHERE id = ?`,
+          )
+          .bind(JSON.stringify(cited), card),
         env.DB.prepare("DELETE FROM links WHERE source_id = ? AND link_type = 'derived_from'").bind(card),
         env.DB
           .prepare("INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence) SELECT ?, id, 'derived_from', ?, 'system', NULL FROM memories WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))")
@@ -176,7 +184,7 @@ async function buildOne(env, { now, store }, subject, shown) {
     });
   } catch (err) {
     // The card was edited since it was read, or another writer won. Nothing was saved, and the subject is looked at again tomorrow.
-    if (err?.status === 409) return "conflict";
+    if (err?.status === 409 || /NOT NULL constraint failed: memories\.updated_at/.test(String(err?.message))) return "conflict";
     throw err;
   }
   return "built";

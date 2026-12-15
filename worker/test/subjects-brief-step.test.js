@@ -1105,3 +1105,60 @@ test("indexing that fails or retries never spends merge's share, and a failure i
   const cards = (await rows(app, "SELECT id FROM subjects")).map((r) => r.id);
   assert.deepEqual(cards.filter((id) => pending.includes(id)).sort(), [...cards].sort());
 });
+
+test("a cited memory deprecated after the check and before the save stops the save, and nothing is cited", async () => {
+  const app = await world();
+  const { card, ids } = await subject(app, "pip", ["Pip weighs 12 kilos.", "Pip weighs 15 kilos."]);
+  model(app);
+  const before = (await row(app, card)).body;
+  const real = app.env.DB;
+  let deprecated = false;
+  // The guard statement is prepared after checkBrief has passed, so this is the moment the memory goes. The database runs it before the batch.
+  const DB = Object.create(real);
+  DB.prepare = (sql) => {
+    if (!deprecated && /SET updated_at = CASE WHEN EXISTS/.test(sql)) {
+      deprecated = true;
+      real.prepare("UPDATE memories SET status = 'deprecated' WHERE id = ?").bind(ids[0]).run();
+    }
+    return real.prepare(sql);
+  };
+  const now = () => app.clock.t;
+  const budget = createBudget({ now, subrequests: 500 });
+  const out = await briefsStep(countedEnv({ ...app.env, DB }, budget), { now, budget });
+  assert.ok(deprecated, "the guard ran");
+  assert.equal(out.built, 0);
+  assert.equal(out.conflicts, 1, "the save is refused as a conflict and tried again tomorrow");
+  assert.equal((await row(app, card)).body, before, "the brief is as it was");
+  assert.equal((await rows(app, `SELECT * FROM links WHERE source_id = '${card}' AND link_type = 'derived_from'`)).length, 0);
+});
+
+test("a cited memory that joins a private subject after the check stops the save of a shared brief, and a private brief still saves", async () => {
+  for (const scope of ["shared", "private"]) {
+    const app = await world();
+    const { card, ids } = await subject(app, "pip", ["Pip weighs 12 kilos."], { scope });
+    const other = await addSubject(app, { slug: "vault", kind: "project", scope: "private" });
+    model(app);
+    const before = (await row(app, card)).body;
+    const real = app.env.DB;
+    let moved = false;
+    const DB = Object.create(real);
+    DB.prepare = (sql) => {
+      if (!moved && /SET updated_at = CASE WHEN EXISTS/.test(sql)) {
+        moved = true;
+        // the link lands after the re-read and before the batch
+        real.prepare("INSERT INTO links (source_id, target_id, link_type, created_at, made_by) VALUES (?, ?, 'about', 1, 'user')").bind(ids[0], other).run();
+      }
+      return real.prepare(sql);
+    };
+    const now = () => app.clock.t;
+    const budget = createBudget({ now, subrequests: 500 });
+    const out = await briefsStep(countedEnv({ ...app.env, DB }, budget), { now, budget });
+    assert.ok(moved, scope);
+    if (scope === "shared") {
+      assert.equal(out.conflicts, 1, "shared, refused");
+      assert.equal((await row(app, card)).body, before);
+    } else {
+      assert.equal(out.built, 1, "a private card may cite a private member");
+    }
+  }
+});

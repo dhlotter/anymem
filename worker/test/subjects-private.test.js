@@ -61,6 +61,24 @@ test("a subject that is made private later hides its members, and one made share
   assert.equal((await hiddenIds(db, [w.hidden, w.pip], actorOf(closed))).size, 0);
 });
 
+test("a retired, trashed or pending shared subject grants no reads, so a private member stays hidden", async () => {
+  const { app, w, closed } = await world();
+  const db = app.env.DB;
+  const mixedIsVisible = async () => !(await hiddenIds(db, [w.mixed], actorOf(closed))).has(w.mixed);
+  assert.equal(await mixedIsVisible(), true, "while the Cottage is in use it grants the read");
+  await db.prepare("UPDATE subjects SET status = 'retired' WHERE id = ?").bind(w.cottage).run();
+  assert.equal(await mixedIsVisible(), false, "retired: its links are history");
+  await db.prepare("UPDATE subjects SET status = 'stale' WHERE id = ?").bind(w.cottage).run();
+  assert.equal(await mixedIsVisible(), true, "stale is still in use");
+  await db.prepare("UPDATE memories SET deleted_at = 1 WHERE id = ?").bind(w.cottage).run();
+  assert.equal(await mixedIsVisible(), false, "a trashed card");
+  await db.prepare("UPDATE memories SET deleted_at = NULL, status = 'pending' WHERE id = ?").bind(w.cottage).run();
+  assert.equal(await mixedIsVisible(), false, "a pending card");
+  await db.prepare("UPDATE memories SET status = 'active' WHERE id = ?").bind(w.cottage).run();
+  assert.equal(await mixedIsVisible(), true, "back in use");
+  assert.equal(await canSee(db, w.shared, actorOf(closed)), true, "a member with no private link is never hidden by this");
+});
+
 // The routes, once as a device without allow_private and once as one with it.
 const get = (app, d, path) => app.call(path, { token: d.token });
 
