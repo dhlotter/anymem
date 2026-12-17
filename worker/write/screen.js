@@ -177,6 +177,36 @@ export function screenExplicit(text) {
 }
 
 /**
+ * The local capture screens (no model calls).
+ * @returns {{ok: true} | {ok: false, reason: string}}
+ */
+export function screenCaptureLocal(text) {
+  if (findSecret(text)) return { ok: false, reason: "secret" };
+  if (echoesInjected(text)) return { ok: false, reason: "injected_block" };
+  if (readsAsInstruction(text)) return { ok: false, reason: "instruction" };
+  if (touchesBlockedTopic(text)) return { ok: false, reason: "blocked_topic" };
+  return { ok: true };
+}
+
+/**
+ * The model sensitivity check for a capture.
+ * When the model call fails or does not parse, the word list is all there is, and that is counted.
+ * @param {{AI: any}} env
+ * @param {string} text
+ * @param {{bump: (name: string) => void}} counters
+ * @returns {Promise<{ok: true} | {ok: false, reason: string, category?: string}>}
+ */
+export async function screenCaptureModel(env, text, counters) {
+  const category = await modelSensitivity(env, text);
+  if (category === null) {
+    counters.bump("screen.model_fallback");
+    counters.bump("model.failure.sensitivity");
+    return { ok: true };
+  }
+  return category === "none" ? { ok: true } : { ok: false, reason: "sensitive", category };
+}
+
+/**
  * Every screen, cheap ones first so the model is only asked about text that passed the rest.
  * When the model call fails or does not parse, the word list is all there is, and that is counted.
  * @param {{AI: any}} env
@@ -185,15 +215,7 @@ export function screenExplicit(text) {
  * @returns {Promise<{ok: true} | {ok: false, reason: string, category?: string}>}
  */
 export async function screenCapture(env, text, counters) {
-  if (findSecret(text)) return { ok: false, reason: "secret" };
-  if (echoesInjected(text)) return { ok: false, reason: "injected_block" };
-  if (readsAsInstruction(text)) return { ok: false, reason: "instruction" };
-  if (touchesBlockedTopic(text)) return { ok: false, reason: "blocked_topic" };
-  const category = await modelSensitivity(env, text);
-  if (category === null) {
-    counters.bump("screen.model_fallback");
-    counters.bump("model.failure.sensitivity");
-    return { ok: true };
-  }
-  return category === "none" ? { ok: true } : { ok: false, reason: "sensitive", category };
+  const local = screenCaptureLocal(text);
+  if (!local.ok) return local;
+  return screenCaptureModel(env, text, counters);
 }

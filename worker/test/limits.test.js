@@ -75,3 +75,40 @@ test("GET /recall and POST /extract are limited per device token, and the admin 
   assert.equal((await app.call("/recall?query=widgets")).status, 200, "the admin token is not counted");
   assert.equal((await app.call("/count", { token })).status, 200, "other routes are not limited");
 });
+
+test("POST /capture counts capture AI screening against MODEL_LIMIT for device tokens and blocks with zero AI calls when exhausted", async () => {
+  const app = await createApp();
+  const { token } = (await app.call("/devices", { method: "POST", body: { label: "laptop" } })).json;
+  for (let i = 0; i < 60; i++) assert.notEqual((await app.call("/recall?query=widgets", { token })).status, 429, `recall ${i}`);
+
+  const beforeCalls = app.env.AI.calls.length;
+  const captureRes = await app.call("/capture", {
+    method: "POST",
+    token,
+    body: { origin: "capture", content: "a".repeat(30_000) },
+  });
+  assert.equal(captureRes.status, 429);
+  assert.equal(captureRes.json.code, "rate_limited");
+  assert.match(captureRes.json.error, /model calls/);
+  assert.match(captureRes.headers.get("retry-after"), /^\d+$/);
+  assert.equal(app.env.AI.calls.length - beforeCalls, 0, "no Workers AI calls after model limit is exhausted");
+
+  // Explicit writes and admin captures are not blocked by MODEL_LIMIT.
+  assert.equal((await app.call("/capture", { method: "POST", token, body: { origin: "explicit", content: "A plain explicit note." } })).status, 200);
+  assert.equal((await app.call("/capture", { method: "POST", body: { origin: "capture", content: "An admin capture note." } })).status, 200);
+});
+
+test("device captures consume MODEL_LIMIT slots shared with /recall and /extract", async () => {
+  const app = await createApp();
+  const { token } = (await app.call("/devices", { method: "POST", body: { label: "laptop" } })).json;
+  for (let i = 0; i < 59; i++) assert.notEqual((await app.call("/recall?query=widgets", { token })).status, 429);
+  // The 60th model slot is taken by a capture.
+  assert.equal((await app.call("/capture", { method: "POST", token, body: { origin: "capture", content: "A harmless captured fact." } })).status, 200);
+  // The 61st model call (whether /recall or /capture) is refused with 429.
+  assert.equal((await app.call("/recall?query=widgets", { token })).status, 429);
+  const beforeCalls = app.env.AI.calls.length;
+  const refused = await app.call("/capture", { method: "POST", token, body: { origin: "capture", content: "Another harmless captured fact." } });
+  assert.equal(refused.status, 429);
+  assert.match(refused.json.error, /model calls/);
+  assert.equal(app.env.AI.calls.length - beforeCalls, 0);
+});
