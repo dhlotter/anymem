@@ -93,12 +93,15 @@ function withoutBriefState(subject) {
 
 /** GET /subjects?kind=&status=&scope=&q= */
 export async function listSubjects({ env, url, now, memoryIds, actor }) {
-  const subjects = await createSubjectStore(env.DB, now).list({
-    kind: oneOf(url, "kind", KINDS),
-    status: oneOf(url, "status", STATUSES),
-    scope: oneOf(url, "scope", SCOPES),
-    q: url.searchParams.get("q") ?? undefined,
-  });
+  const subjects = await createSubjectStore(env.DB, now).list(
+    {
+      kind: oneOf(url, "kind", KINDS),
+      status: oneOf(url, "status", STATUSES),
+      scope: oneOf(url, "scope", SCOPES),
+      q: url.searchParams.get("q") ?? undefined,
+    },
+    actor,
+  );
   const seen = await visibleOnly(env.DB, subjects, actor);
   memoryIds.push(...seen.map((s) => s.id));
   if (seen.length && !(await seesPrivate(env.DB, actor))) seen.forEach(withoutBriefState);
@@ -112,7 +115,7 @@ export async function getSubject({ env, url, now, memoryIds, actor }) {
   if (!slug && !id) throw badRequest("slug or id is required.");
   const store = createSubjectStore(env.DB, now);
   const found = await store.idOf({ id, slug });
-  const subject = found && (await canSee(env.DB, found, actor)) ? await store.get(found) : null;
+  const subject = found && (await canSee(env.DB, found, actor)) ? await store.get(found, actor) : null;
   if (!subject) throw notFound("No such subject.");
   memoryIds.push(subject.id);
   subject.members = await visibleOnly(env.DB, subject.members, actor);

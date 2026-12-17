@@ -48,14 +48,12 @@ def _read_state() -> dict:
 
 def _write_state(state: dict) -> None:
     try:
+        from hm import cache_file
         path = _state_file()
-        path.parent.mkdir(parents=True, exist_ok=True)
+        cache_file.private_dir(path.parent)
         for key in sorted(state, key=lambda k: state[k].get("ts", 0))[:-STATE_KEEP]:
             del state[key]
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(state), encoding="utf-8")
-        os.chmod(tmp, 0o600)
-        tmp.replace(path)
+        cache_file.write_text(path, json.dumps(state))
     except (OSError, AttributeError, TypeError):
         pass
 

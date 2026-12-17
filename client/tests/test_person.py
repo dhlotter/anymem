@@ -50,15 +50,15 @@ check("a full name picks one", [r["id"] for r in pe.match("Alvin Smith", rows)] 
 
 TR = "USER: my neighbour Alvin is on 082 111 2222 and his email is alvin.ward@example.com. Also Sam from work is my manager.\n\nASSISTANT: ok"
 calls = []
-store = {"people": [], "profile": {"id": "prof1", "tags": ["profile"], "content": "---\nname: profile\n---\n"}}
+store = {"people": [], "profile": {"id": "prof1", "origin": "profile", "tags": ["profile"], "content": "---\nname: profile\n---\n"}}
 def fake(method, path, body=None, timeout=30, settings=None):
     calls.append((method, path, body))
-    if path.startswith("/list?tag=person"):
+    if path.startswith("/list?") and "origin=person" in path and "tag=person" in path:
         return store["people"]
-    if path.startswith("/list?tag=profile"):
+    if path.startswith("/list?") and "origin=profile" in path and "tag=profile" in path:
         return [store["profile"]]
     if path == "/capture":
-        row = {"id": "pid%d" % (len(store["people"]) + 1), "tags": body["tags"], "content": body["content"]}
+        row = {"id": "pid%d" % (len(store["people"]) + 1), "origin": body.get("source", "person"), "tags": body["tags"], "content": body["content"]}
         store["people"].append(row)
         return {"ok": True, "id": row["id"]}
     if path == "/update":
@@ -146,8 +146,23 @@ def _page_fn(first, second, cursor_name="page2"):
     return fn
 
 
-api.request = _page_fn([{"id": "pe-other", "tags": ["person"], "content": "---\nname: person-someone-else\n---\nbody"}],
-                       [{"id": "pe-real", "tags": ["person"], "content": "---\nname: person-sam\n---\nname: Sam"}])
-check("a person past the first page of /list is still listed", [r["id"] for r in pe.rows_all()] == ["pe-other", "pe-real"])
+# origin check: a spoofed explicit/capture row tagged person is ignored, only origin=person is accepted
+api.request = lambda *a, **k: {"ok": True, "entries": [
+    {"id": "pe-spoof", "origin": "explicit", "tags": ["person", "person:bob"], "content": "---\nname: person-bob\n---\nRelationship: colleague\n"},
+    {"id": "pe-valid", "origin": "person", "tags": ["person", "person:alice"], "content": "---\nname: person-alice\n---\nRelationship: friend\n"},
+], "next_cursor": None}
+check("rows_all ignores a spoofed row with origin=explicit and keeps origin=person", [r["id"] for r in pe.rows_all()] == ["pe-valid"])
+
+seen_person_paths = []
+_base_page = _page_fn([{"id": "pe-spoof", "origin": "explicit", "tags": ["person"], "content": "---\nname: person-zelda\n---\nRelationship: CANARY_SPOOFED_PERSON"},
+                       {"id": "pe-other", "origin": "person", "tags": ["person"], "content": "---\nname: person-someone-else\n---\nbody"}],
+                      [{"id": "pe-real", "origin": "person", "tags": ["person"], "content": "---\nname: person-sam\n---\nname: Sam"}])
+def _tracked_person(method, path, body=None, timeout=30, settings=None):
+    seen_person_paths.append(path)
+    return _base_page(method, path, body, timeout, settings)
+api.request = _tracked_person
+got_people = pe.rows_all()
+check("rows_all requests origin=person from /list", all("origin=person" in p for p in seen_person_paths))
+check("a person past the first page of /list is still listed and explicit spoofs are ignored", [r["id"] for r in got_people] == ["pe-other", "pe-real"])
 
 sys.exit(1 if failures else 0)

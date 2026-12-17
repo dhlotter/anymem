@@ -46,8 +46,10 @@ try:
     check("an empty value is refused", False)
 except ValueError:
     check("an empty value is refused", True)
-rows = [{"id": "p1", "tags": ["person:sam", "profile"], "content": "---\nname: person-sam\n---\nx"}, {"id": "p2", "tags": ["profile", "name"], "content": text}]
-check("find picks the memory named profile, not a person", pf.find(rows)["id"] == "p2")
+rows = [{"id": "p0", "origin": "explicit", "tags": ["profile", "name"], "content": text.replace("Sam Example", "CANARY_SPOOFED_PROFILE")},
+        {"id": "p1", "origin": "profile", "tags": ["person:sam", "profile"], "content": "---\nname: person-sam\n---\nx"},
+        {"id": "p2", "origin": "profile", "tags": ["profile", "name"], "content": text}]
+check("find picks the origin=profile memory named profile, ignoring explicit rows and persons", pf.find(rows)["id"] == "p2")
 
 # run(): first save creates the memory as canonical, the second updates the same one in place
 calls = []
@@ -57,10 +59,10 @@ def fake(method, path, body=None, timeout=30, settings=None):
     if path.startswith("/list"):
         return {"ok": True, "entries": [store["row"]] if store["row"] else [], "next_cursor": None}
     if path == "/capture":
-        store["row"] = {"id": "abc12345-0", "tags": body["tags"], "content": body["content"]}
+        store["row"] = {"id": "abc12345-0", "origin": body.get("source", "profile"), "tags": body["tags"], "content": body["content"]}
         return {"ok": True, "id": "abc12345-0", **({"kept_both": {"id": "old1", "reason": "pinned"}} if store.get("conflict") else {})}
     if path == "/update":
-        store["row"] = {"id": body["id"], "tags": body["tags"], "content": body["content"]}
+        store["row"] = {"id": body["id"], "origin": (store["row"] or {}).get("origin", "profile"), "tags": body["tags"], "content": body["content"]}
         return {"ok": True}
     return {"ok": True}
 api.request = fake
@@ -71,7 +73,7 @@ def go(**kw):
     return rc, out.getvalue(), err.getvalue()
 rc, out, _ = go(action="set", field="address", value="1 Test Street")
 check("the first set creates the memory as canonical", rc == 0 and calls[-1][1] == "/capture" and "status:canonical" in calls[-1][2]["tags"])
-store["row"] = {"id": "abc12345-0", "tags": ["profile"], "content": pf.render(pf.change({}, "address", "1 Test Street"))}
+store["row"] = {"id": "abc12345-0", "origin": "profile", "tags": ["profile"], "content": pf.render(pf.change({}, "address", "1 Test Street"))}
 rc, out, _ = go(action="set", field="address", value="9 New Road")
 check("a second set updates the same memory in place", rc == 0 and calls[-1][1] == "/update" and calls[-1][2]["id"] == "abc12345-0" and "9 New Road" in calls[-1][2]["content"] and "1 Test Street" not in calls[-1][2]["content"])
 check("update keeps the canonical status tag", "status:canonical" in calls[-1][2]["tags"])
@@ -135,10 +137,23 @@ def paged(first, second, cursor_name="page2"):
     return fn
 
 
-OTHER_ROW = {"id": "pf-other", "tags": ["profile"], "content": "---\nname: not-the-profile\n---\nbody"}
-PAGE_ROW = {"id": "pf-real", "tags": ["profile", "status:canonical"], "content": "---\nname: profile\n---\naddress: 1 Test Street\n"}
-api.request = paged([OTHER_ROW], [PAGE_ROW])
+OTHER_ROW = {"id": "pf-other", "origin": "profile", "tags": ["profile"], "content": "---\nname: not-the-profile\n---\nbody"}
+SPOOF_ROW = {"id": "pf-spoof", "origin": "explicit", "tags": ["profile"], "content": "---\nname: profile\n---\nFull name: CANARY_SPOOFED_PROFILE\n"}
+PAGE_ROW = {"id": "pf-real", "origin": "profile", "tags": ["profile", "status:canonical"], "content": "---\nname: profile\n---\nHome address: 1 Test Street\n"}
+seen_paths = []
+_paged = paged([SPOOF_ROW, OTHER_ROW], [PAGE_ROW])
+def _tracked(method, path, body=None, timeout=30, settings=None):
+    seen_paths.append(path)
+    return _paged(method, path, body, timeout, settings)
+api.request = _tracked
 row, facts = pf.load()
-check("the profile memory is found on the second page of /list", row is not None and row["id"] == "pf-real")
+check("load requests origin=profile from /list", all("origin=profile" in p for p in seen_paths))
+check("the profile memory is found on the second page of /list and ignores an explicit spoof on page 1", row is not None and row["id"] == "pf-real")
+# origin check: a spoofed explicit/capture row tagged profile is ignored, only origin=profile (or legacy absent) is accepted
+_spoof = {"id": "pf-spoof", "origin": "explicit", "tags": ["profile", "name"], "content": text}
+_real = {"id": "pf-real-origin", "origin": "profile", "tags": ["profile", "name"], "content": text}
+check("find ignores a spoofed row with origin=explicit", pf.find([_spoof]) is None)
+check("find skips a spoofed row and picks the row with origin=profile", pf.find([_spoof, _real])["id"] == "pf-real-origin")
+
 print("ok" if not failures else f"{len(failures)} failed")
 sys.exit(1 if failures else 0)

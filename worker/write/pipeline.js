@@ -1,8 +1,8 @@
 // The write pipeline. POST /capture and everything that writes through it goes down this path, in this order.
 //
 //  1. normalise   parse the text, tags and frontmatter (memory/parse.js)
-//  2. screen      a capture gets every screen, an explicit write gets only the secret check
-//  3. limit       40 writes per token in 10 minutes, then 429 and nothing is held
+//  2. screen      local screens first (all local capture screens, or secret check for explicit writes)
+//  3. limit       40 writes per token in 10 minutes, plus model slot for device captures, then model sensitivity screen for captures
 //  4. exact       a live memory of the same project (or a global one) with the same content hash refuses the write
 //  5. same name   a capture, profile or person write with the name of a live memory of the same origin and project updates it in place
 //  6. neighbours  embed and find the closest live memories, from Vectorize plus the memories of the last ten minutes
@@ -13,7 +13,7 @@
 //
 // The profile and person origins are pinned. They skip steps 6 to 8 and go straight to the store.
 import { createCounters } from "../counters.js";
-import { takeWriteSlot, writeRefused } from "../limits.js";
+import { takeModelSlot, takeWriteSlot, writeRefused } from "../limits.js";
 import { ADMIN_ORIGINS, adminHeld, adminOnlyMessage, adminOnlyTags, parseMemory } from "../memory/parse.js";
 import { createStore } from "../memory/store.js";
 import { afterSubjects } from "../subjects/after.js";
@@ -23,7 +23,7 @@ import { indexMemories } from "../search/indexer.js";
 import { judgeConflict } from "./conflict.js";
 import { classifyKind } from "./kind.js";
 import { findNeighbours } from "./neighbours.js";
-import { REASONS, screenCapture, screenExplicit } from "./screen.js";
+import { REASONS, screenCaptureLocal, screenCaptureModel, screenExplicit } from "./screen.js";
 
 export const PROBATION_MS = 60 * 24 * 60 * 60 * 1000;
 export const REFUSE_SIMILARITY = 0.95;
@@ -100,10 +100,10 @@ async function run({ env, ctx, now, actorId, actorKind, memoryIds }, w, counters
   }
 
   // 2
-  const screened = isCapture ? await screenCapture(env, parsed.content, counters) : screenExplicit(parsed.content);
-  if (!screened.ok) {
-    counters.bump(`capture.rejected.${screened.reason}`);
-    return { status: 422, body: { ok: false, error: REASONS[screened.reason], code: "refused", reason: screened.reason } };
+  const local = isCapture ? screenCaptureLocal(parsed.content) : screenExplicit(parsed.content);
+  if (!local.ok) {
+    counters.bump(`capture.rejected.${local.reason}`);
+    return { status: 422, body: { ok: false, error: REASONS[local.reason], code: "refused", reason: local.reason } };
   }
 
   // 3
@@ -111,6 +111,20 @@ async function run({ env, ctx, now, actorId, actorKind, memoryIds }, w, counters
   if (!slot.ok) {
     counters.bump("capture.rejected.rate_limited");
     return writeRefused(slot);
+  }
+  if (isCapture) {
+    if (actorKind === "device") {
+      const modelSlot = await takeModelSlot(env.DB, actorId, now());
+      if (!modelSlot.ok) {
+        counters.bump("capture.rejected.rate_limited");
+        return writeRefused(modelSlot, "model calls");
+      }
+    }
+    const screened = await screenCaptureModel(env, parsed.content, counters);
+    if (!screened.ok) {
+      counters.bump(`capture.rejected.${screened.reason}`);
+      return { status: 422, body: { ok: false, error: REASONS[screened.reason], code: "refused", reason: screened.reason } };
+    }
   }
 
   // 4. Duplicates, near duplicates and contradictions only look at the memories of this project and the global ones (project '').
@@ -198,13 +212,20 @@ async function run({ env, ctx, now, actorId, actorKind, memoryIds }, w, counters
   }
   if (decision.action === "replace") {
     try {
-      // The replaced memory may no longer feed a brief, so the briefs that cite it are blanked BEFORE it is replaced. If they cannot be
-      // blanked the old memory is not replaced (both are kept), so a card never holds the text of a memory that is no longer live.
-      await clearCiting(env, { ids: [decision.oldId], now, ctx, why: "member.gone", strict: true });
-      await store.supersede(decision.oldId, entry.id, now());
-      memoryIds.push(decision.oldId);
-      counters.bump("conflicts.replaced");
-      body.replaced = { id: decision.oldId, reason: "contradiction" };
+      // Defense in depth: re-check the target right before clearing briefs or superseding, so a device write can never close an admin-origin or admin-held memory even if it was promoted while the model ran.
+      const target = actorKind === "device" ? await store.get(decision.oldId) : null;
+      if (target && adminHeld(target).length) {
+        counters.bump("conflicts.kept_both.admin_only");
+        body.kept_both = { id: decision.oldId, reason: "admin_only" };
+      } else {
+        // The replaced memory may no longer feed a brief, so the briefs that cite it are blanked BEFORE it is replaced. If they cannot be
+        // blanked the old memory is not replaced (both are kept), so a card never holds the text of a memory that is no longer live.
+        await clearCiting(env, { ids: [decision.oldId], now, ctx, why: "member.gone", strict: true });
+        await store.supersede(decision.oldId, entry.id, now());
+        memoryIds.push(decision.oldId);
+        counters.bump("conflicts.replaced");
+        body.replaced = { id: decision.oldId, reason: "contradiction" };
+      }
     } catch {
       // The old memory changed or went away in the meantime. Both stay as they are.
       counters.bump("conflicts.kept_both.unsure");

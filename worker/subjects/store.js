@@ -5,7 +5,7 @@ import { badRequest, conflict, notFound } from "../http.js";
 import { createStore } from "../memory/store.js";
 import { MAX_TAGS, parseMemory } from "../memory/parse.js";
 import { LIVE } from "../system.js";
-import { DROP_PRIVATE_EVIDENCE_SQL, SHED_ON_SHARE_SQL } from "./private.js";
+import { DROP_PRIVATE_EVIDENCE_SQL, hiddenWhere, mayBeRestricted, SHED_ON_SHARE_SQL } from "./private.js";
 
 export const KINDS = ["person", "pet", "asset", "product", "project", "area", "topic"];
 export const STATUSES = ["proposed", "active", "stale", "retired"];
@@ -150,9 +150,12 @@ export function createSubjectStore(db, now = Date.now) {
   });
 
   /** Live memories with an about link to each card, by card id. */
-  async function counts(ids) {
+  async function counts(ids, actor) {
     if (!ids.length) return new Map();
-    const { results } = await db.prepare(`SELECT l.target_id AS id, COUNT(*) AS n FROM links l JOIN memories m ON m.id = l.source_id WHERE l.link_type = 'about' AND l.target_id IN (SELECT value FROM json_each(?)) AND m.${LIVE} GROUP BY l.target_id`).bind(JSON.stringify(ids)).all();
+    const restricted = mayBeRestricted(actor);
+    const hidden = restricted ? ` AND NOT ${hiddenWhere("m.id")}` : "";
+    const args = restricted ? [JSON.stringify(ids), actor.id] : [JSON.stringify(ids)];
+    const { results } = await db.prepare(`SELECT l.target_id AS id, COUNT(*) AS n FROM links l JOIN memories m ON m.id = l.source_id WHERE l.link_type = 'about' AND l.target_id IN (SELECT value FROM json_each(?)) AND m.${LIVE}${hidden} GROUP BY l.target_id`).bind(...args).all();
     return new Map(results.map((r) => [r.id, r.n]));
   }
 
@@ -165,11 +168,14 @@ export function createSubjectStore(db, now = Date.now) {
     return found?.id ?? null;
   }
 
-  async function get(id) {
+  async function get(id, actor) {
     const found = await row("id", id);
     if (!found) return null;
-    const { results } = await db.prepare(`SELECT m.id, m.name, m.updated_at FROM links l JOIN memories m ON m.id = l.source_id WHERE l.target_id = ? AND l.link_type = 'about' AND m.${LIVE} ORDER BY m.updated_at DESC, m.id DESC LIMIT ?`).bind(id, MEMBER_CAP).all();
-    return { ...shape(found, (await counts([id])).get(id) ?? 0), brief: found.body, members: results.map((r) => ({ id: r.id, name: r.name, updated_at: r.updated_at })) };
+    const restricted = mayBeRestricted(actor);
+    const hidden = restricted ? ` AND NOT ${hiddenWhere("m.id")}` : "";
+    const args = restricted ? [id, actor.id, MEMBER_CAP] : [id, MEMBER_CAP];
+    const { results } = await db.prepare(`SELECT m.id, m.name, m.updated_at FROM links l JOIN memories m ON m.id = l.source_id WHERE l.target_id = ? AND l.link_type = 'about' AND m.${LIVE}${hidden} ORDER BY m.updated_at DESC, m.id DESC LIMIT ?`).bind(...args).all();
+    return { ...shape(found, (await counts([id], actor)).get(id) ?? 0), brief: found.body, members: results.map((r) => ({ id: r.id, name: r.name, updated_at: r.updated_at })) };
   }
 
   return {
@@ -352,8 +358,9 @@ export function createSubjectStore(db, now = Date.now) {
     /**
      * Subjects newest updated first. q is a case blind piece of the slug, the name or an alias.
      * @param {{kind?: string, status?: string, scope?: string, q?: string}} [f]
+     * @param {{kind: string, id: string}} [actor]
      */
-    async list({ kind, status, scope, q } = {}) {
+    async list({ kind, status, scope, q } = {}, actor) {
       const where = ["m.deleted_at IS NULL"];
       const args = [];
       for (const [column, value] of [["kind", kind], ["status", status], ["scope", scope]]) {
@@ -362,7 +369,7 @@ export function createSubjectStore(db, now = Date.now) {
       const { results } = await db.prepare(`SELECT ${PICK} FROM subjects s JOIN memories m ON m.id = s.id WHERE ${where.join(" AND ")} ORDER BY s.updated_at DESC, s.id DESC LIMIT 1000`).bind(...args).all();
       const needle = q?.trim().toLowerCase();
       const rows = needle ? results.filter((r) => [r.slug, nameOf(r), ...JSON.parse(r.aliases)].some((t) => t.toLowerCase().includes(needle))) : results;
-      const n = await counts(rows.map((r) => r.id));
+      const n = await counts(rows.map((r) => r.id), actor);
       return rows.map((r) => shape(r, n.get(r.id) ?? 0));
     },
   };

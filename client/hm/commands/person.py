@@ -159,8 +159,8 @@ def resolve_day(value: str, now: float | None = None) -> str:
 
 
 def rows_all() -> list:
-    rows = api.list_all({"tag": "person", "n": 100})
-    return [r for r in rows if "person" in (r.get("tags") or [])
+    rows = api.list_all({"origin": "person", "tag": "person", "n": 100})
+    return [r for r in rows if isinstance(r, dict) and r.get("origin") == "person" and "person" in (r.get("tags") or [])
             and re.search(r"^name:\s*person-", str(r.get("content", "")), re.M)]
 
 

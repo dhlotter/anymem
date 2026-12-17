@@ -78,7 +78,7 @@ const ROUTES = [
   { method: "POST", path: "/admin/run-maintenance", admin: true, handler: runMaintenanceRoute },
   { method: "GET", path: "/admin/subjects/cluster-preview", admin: true, handler: clusterPreview },
   { method: "GET", path: "/admin/subjects/brief-preview", admin: true, handler: briefPreview },
-  { method: "POST", path: "/vectorize-probe", handler: startProbe },
+  { method: "POST", path: "/vectorize-probe", writes: true, handler: startProbe },
   { method: "GET", path: "/vectorize-probe", handler: readProbe },
   { method: "GET", path: "/prompt-capsules/core", browser: true, handler: capsuleRoute },
   { method: "GET", path: "/ui/api/overview", admin: true, browser: true, handler: overview },

@@ -267,6 +267,54 @@ test("a device write contradicting an active system or import memory keeps both 
   assert.equal((await status(app, old.id)).superseded_by, adminRes.json.id);
 });
 
+test("a device write never supersedes a memory that becomes admin-held while the conflict check runs", async () => {
+  for (const promote of [
+    (app, id) => app.call("/status", { method: "POST", body: { id, status: "canonical" } }),
+    (app, id) => app.call("/update", { method: "POST", body: { id, tags: ["capsule:core"] } }),
+  ]) {
+    const { app } = await setup({ "contradiction-detect": { match: 1 }, "contradiction-confirm": NEW_WINS });
+    const { token } = (await app.call("/devices", { method: "POST", body: { label: "laptop" } })).json;
+    const old = (await put(app, OLD_FACT)).json;
+    app.clock.t += 1000;
+
+    let promoted = false;
+    const origRun = app.env.AI.run.bind(app.env.AI);
+    app.env.AI.run = async (model, input) => {
+      if (!promoted && input?.messages?.some((m) => String(m.content).includes("Compare a NEW memory"))) {
+        promoted = true;
+        assert.equal((await promote(app, old.id)).status, 200);
+      }
+      return origRun(model, input);
+    };
+
+    const devRes = await app.call("/capture", { method: "POST", body: { content: NEW_FACT, origin: "explicit" }, token });
+    assert.equal(devRes.status, 200);
+    assert.deepEqual(devRes.json.kept_both, { id: old.id, reason: "admin_only" });
+    assert.equal(devRes.json.replaced, undefined);
+    assert.equal(await counter(app, "conflicts.kept_both.admin_only"), 1);
+    const kept = await status(app, old.id);
+    assert.equal(kept.valid_until, null);
+    assert.equal(kept.superseded_by, null);
+    assert.equal(await liveCount(app), 2);
+  }
+});
+
+test("similarity warnings and near-duplicate refusal still apply to visible admin-origin memories for device writes", async () => {
+  const { app } = await setup();
+  const { token } = (await app.call("/devices", { method: "POST", body: { label: "laptop" } })).json;
+  const nearBase = (await put(app, BASE_30, { origin: "import" })).json;
+  const dup = await app.call("/capture", { method: "POST", body: { content: SWAP_30, origin: "explicit" }, token });
+  assert.equal(dup.status, 200);
+  assert.equal(dup.json.duplicate, true);
+  assert.equal(dup.json.matchId, nearBase.id);
+
+  const warnBase = (await put(app, TEN, { origin: "system" })).json;
+  const warn = await app.call("/capture", { method: "POST", body: { content: TEN_NINE, origin: "explicit" }, token });
+  assert.equal(warn.status, 200);
+  assert.equal(warn.json.warning, "similar");
+  assert.equal(warn.json.matchId, warnBase.id);
+});
+
 test("an old memory over 1500 characters is never replaced, reason too_long", async () => {
   const long = `${OLD_FACT} `.repeat(30);
   assert.ok(long.length > 1500);
@@ -463,6 +511,48 @@ test("duplicates and refused near duplicates count against the limit, screen ref
   const secret = `sk-${"abcd1234".repeat(4)}`;
   for (let i = 0; i < 5; i++) assert.equal((await putCapture(app, `${secret} ${i}`)).status, 422);
   assert.equal((await put(app, distinct(501))).status, 429);
+});
+
+test("rate-limited device captures return 429 without invoking Workers AI, while local regex refusals stay 422", async () => {
+  const { app } = await setup();
+  const deviceToken = (await app.call("/devices", { method: "POST", body: { label: "laptop" } })).json.token;
+  for (let i = 0; i < 40; i++) {
+    assert.equal((await put(app, distinct(700 + i), {}, { token: deviceToken })).status, 200);
+  }
+  const beforeCalls = app.env.AI.calls.length;
+  const captureRes = await app.call("/capture", {
+    method: "POST",
+    token: deviceToken,
+    body: { origin: "capture", content: "a".repeat(30_000) },
+  });
+  assert.equal(captureRes.status, 429);
+  assert.equal(captureRes.json.code, "rate_limited");
+  assert.equal(app.env.AI.calls.length - beforeCalls, 0, "no Workers AI calls after write limit is exhausted");
+
+  // Local regex refusals still return 422 without invoking Workers AI.
+  const secretRes = await app.call("/capture", {
+    method: "POST",
+    token: deviceToken,
+    body: { origin: "capture", content: `The key is sk-${"abcd1234".repeat(4)}` },
+  });
+  assert.equal(secretRes.status, 422);
+  assert.equal(secretRes.json.reason, "secret");
+  assert.equal(app.env.AI.calls.length - beforeCalls, 0);
+});
+
+test("captures refused by model sensitivity consume write and model slots so a device cannot loop on 422 AI calls", async () => {
+  const { app } = await setup({ sensitivity: { sensitive: true, category: "tax" } });
+  const deviceToken = (await app.call("/devices", { method: "POST", body: { label: "laptop" } })).json.token;
+  for (let i = 0; i < 40; i++) {
+    const res = await putCapture(app, `The claimed deduction number ${i} is thirty percent`, {}, { token: deviceToken });
+    assert.equal(res.status, 422);
+    assert.equal(res.json.reason, "sensitive");
+  }
+  const beforeCalls = app.env.AI.calls.length;
+  const blocked = await putCapture(app, "The claimed deduction number 40 is thirty percent", {}, { token: deviceToken });
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.json.code, "rate_limited");
+  assert.equal(app.env.AI.calls.length - beforeCalls, 0);
 });
 
 test("an import bypasses the screens and the limit", async () => {

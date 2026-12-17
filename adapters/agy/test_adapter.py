@@ -405,6 +405,29 @@ finally:
     memory_capsule._settings, memory_capsule.block, memory_recall.run, transcript.last_user_request = real_fns
 check("one model call reads the transcript tail once", len(reads) == 1, str(len(reads)))
 
+# _write_state hardens its parent folder to 0700 and writes agy-state.json atomically as 0600
+_state_cache = TMP / "state-perms-cache"
+_state_cache.mkdir(parents=True, exist_ok=True)
+os.chmod(_state_cache, 0o755)
+_pre_state_tmp = _state_cache / "agy-state.json.tmp"
+_pre_state_tmp.write_text("stale", encoding="utf-8")
+os.chmod(_pre_state_tmp, 0o644)
+_old_cache_env = os.environ.get("ANYMEM_CACHE_DIR")
+_old_umask = os.umask(0o022)
+try:
+    os.environ["ANYMEM_CACHE_DIR"] = str(_state_cache)
+    agy_hook._write_state({"c1": {"last": "0:abc", "ts": 1}})
+    _state_path = _state_cache / "agy-state.json"
+    check("_write_state tightens cache folder to 0700 and writes agy-state.json as 0600",
+          (_state_cache.stat().st_mode & 0o777) == 0o700 and (_state_path.stat().st_mode & 0o777) == 0o600
+          and json.loads(_state_path.read_text(encoding="utf-8")) == {"c1": {"last": "0:abc", "ts": 1}})
+finally:
+    os.umask(_old_umask)
+    if _old_cache_env is None:
+        os.environ.pop("ANYMEM_CACHE_DIR", None)
+    else:
+        os.environ["ANYMEM_CACHE_DIR"] = _old_cache_env
+
 # ---------------------------------------------------------------- 6. files and text rules
 mine = sorted(p for p in HERE.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
 text_bad = []

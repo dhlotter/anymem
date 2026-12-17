@@ -163,7 +163,7 @@ export async function recall(env, params, now) {
       degraded = "vector";
       return [];
     }),
-    keywordSearch(env.DB, query, { limit: CANDIDATES }).then((k) => ((timings.keyword = now() - t0), k)),
+    keywordSearch(env.DB, query, { limit: CANDIDATES, actor: params.actor }).then((k) => ((timings.keyword = now() - t0), k)),
   ]);
   const tSearched = now();
   // Hidden memories go before fusion, so they take no rank. top_k is still filled and the scores of the others do not change.

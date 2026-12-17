@@ -1,6 +1,7 @@
 // The vector probe behind the skill's `doctor.py --probe`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { WRITE_LIMIT } from "../limits.js";
 import { createApp } from "./helpers/app.js";
 import { FakeVectorize } from "./helpers/fakes.js";
 import { indexAll, runNightly, seed } from "./helpers/maintenance.js";
@@ -99,4 +100,24 @@ test("a Vectorize failure is a plain server error, not a leak", async () => {
   const res = await start(app);
   assert.equal(res.status, 500);
   assert.ok(!JSON.stringify(res.json).includes("secret"));
+});
+
+test("POST /vectorize-probe is write-rate-limited per device token, while GET and admin remain exempt", async () => {
+  const app = await createApp();
+  const device = (await app.call("/devices", { method: "POST", body: { label: "probe-test" } })).json.token;
+  let lastProbe;
+  for (let i = 1; i <= WRITE_LIMIT; i++) {
+    app.clock.t += 1;
+    const res = await start(app, { token: device });
+    assert.equal(res.status, 200, `probe ${i} should succeed`);
+    lastProbe = res.json.probe;
+  }
+  app.clock.t += 1;
+  const refused = await start(app, { token: device });
+  assert.equal(refused.status, 429);
+  assert.equal(refused.json.code, "rate_limited");
+  assert.match(refused.json.error, /writes/);
+  assert.match(refused.headers.get("retry-after"), /^\d+$/);
+  assert.equal((await read(app, lastProbe, { token: device })).status, 200, "GET /vectorize-probe is not write-limited");
+  assert.equal((await start(app)).status, 200, "the admin token is exempt from the write limit");
 });

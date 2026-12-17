@@ -139,4 +139,35 @@ os.chmod(_md2 / "mem-1.md", 0o644)
 backup.write_markdown({"entries": [E(1), E(2)]}, _md2)
 check("the markdown folder is 0700 and every file in it is 0600", stat.S_IMODE(os.stat(_md2).st_mode) == 0o700 and all(stat.S_IMODE(os.stat(p).st_mode) == 0o600 for p in _md2.glob("*.md")) and len(list(_md2.glob("*.md"))) == 2)
 
+# backup folder is 0700 and archive is 0600 even under umask 0022, pre-existing loose folder, or stale predictable .tmp
+_old_umask = os.umask(0o022)
+try:
+    _priv_root = Path(tempfile.mkdtemp())
+    _dir1 = _priv_root / "case1" / "backups"
+    _path1, _ = backup.write_backup(PAYLOAD, _dir1, keep=30, day=DAY)
+    check("write_backup creates a new backup folder as 0700 and archive as 0600 under umask 0022",
+          stat.S_IMODE(_dir1.stat().st_mode) == 0o700 and stat.S_IMODE(_path1.stat().st_mode) == 0o600)
+
+    _dir2 = _priv_root / "case2" / "backups"
+    _dir2.mkdir(parents=True, exist_ok=True)
+    os.chmod(_dir2, 0o755)
+    _pre_tmp = _dir2 / f"anymem-{DAY}.json.tmp"
+    _pre_tmp.write_bytes(b"stale-marker")
+    os.chmod(_pre_tmp, 0o644)
+    _path2, _ = backup.write_backup(PAYLOAD, _dir2, keep=30, day=DAY)
+    _extra_tmps = [p for p in _dir2.iterdir() if p.name.endswith(".tmp") and p != _pre_tmp]
+    check("write_backup tightens an existing 0755 folder to 0700 and writes a 0600 archive despite a pre-existing 0644 .json.tmp",
+          stat.S_IMODE(_dir2.stat().st_mode) == 0o700 and stat.S_IMODE(_path2.stat().st_mode) == 0o600 and not _extra_tmps)
+
+    _dir3 = _priv_root / "case3" / "backups"
+    _failed = False
+    try:
+        backup.write_backup({**PAYLOAD, "entries": [{"id": "e1", "content": object()}]}, _dir3, keep=30, day=DAY)
+    except TypeError:
+        _failed = True
+    check("write_backup unlinks its randomized temp file if serialization fails mid-write",
+          _failed and list(_dir3.iterdir()) == [])
+finally:
+    os.umask(_old_umask)
+
 sys.exit(1 if failures else 0)
