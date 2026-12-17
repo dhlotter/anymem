@@ -513,6 +513,48 @@ test("duplicates and refused near duplicates count against the limit, screen ref
   assert.equal((await put(app, distinct(501))).status, 429);
 });
 
+test("rate-limited device captures return 429 without invoking Workers AI, while local regex refusals stay 422", async () => {
+  const { app } = await setup();
+  const deviceToken = (await app.call("/devices", { method: "POST", body: { label: "laptop" } })).json.token;
+  for (let i = 0; i < 40; i++) {
+    assert.equal((await put(app, distinct(700 + i), {}, { token: deviceToken })).status, 200);
+  }
+  const beforeCalls = app.env.AI.calls.length;
+  const captureRes = await app.call("/capture", {
+    method: "POST",
+    token: deviceToken,
+    body: { origin: "capture", content: "a".repeat(30_000) },
+  });
+  assert.equal(captureRes.status, 429);
+  assert.equal(captureRes.json.code, "rate_limited");
+  assert.equal(app.env.AI.calls.length - beforeCalls, 0, "no Workers AI calls after write limit is exhausted");
+
+  // Local regex refusals still return 422 without invoking Workers AI.
+  const secretRes = await app.call("/capture", {
+    method: "POST",
+    token: deviceToken,
+    body: { origin: "capture", content: `The key is sk-${"abcd1234".repeat(4)}` },
+  });
+  assert.equal(secretRes.status, 422);
+  assert.equal(secretRes.json.reason, "secret");
+  assert.equal(app.env.AI.calls.length - beforeCalls, 0);
+});
+
+test("captures refused by model sensitivity consume write and model slots so a device cannot loop on 422 AI calls", async () => {
+  const { app } = await setup({ sensitivity: { sensitive: true, category: "tax" } });
+  const deviceToken = (await app.call("/devices", { method: "POST", body: { label: "laptop" } })).json.token;
+  for (let i = 0; i < 40; i++) {
+    const res = await putCapture(app, `The claimed deduction number ${i} is thirty percent`, {}, { token: deviceToken });
+    assert.equal(res.status, 422);
+    assert.equal(res.json.reason, "sensitive");
+  }
+  const beforeCalls = app.env.AI.calls.length;
+  const blocked = await putCapture(app, "The claimed deduction number 40 is thirty percent", {}, { token: deviceToken });
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.json.code, "rate_limited");
+  assert.equal(app.env.AI.calls.length - beforeCalls, 0);
+});
+
 test("an import bypasses the screens and the limit", async () => {
   const { app } = await setup();
   const secretText = `A pasted key sk-${"abcd1234".repeat(4)} from an old export.`;
