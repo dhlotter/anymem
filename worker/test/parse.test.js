@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MAX_CONTENT_CHARS, contentHash, liftHashtags, parseFrontmatter, parseMemory } from "../memory/parse.js";
+import { MAX_CONTENT_CHARS, adminOnlyTags, contentHash, liftHashtags, parseFrontmatter, parseMemory } from "../memory/parse.js";
 
 const FM = "---\nname: Tea order\ndescription: How the office likes its tea\nmetadata:\n  type: reference\n---\nBlack tea, no sugar. See #kitchen.";
 
@@ -78,4 +78,11 @@ test("bad input is a 400 and an oversized memory is a 413", async () => {
   await assert.rejects(() => parseMemory("a".repeat(MAX_CONTENT_CHARS + 1)), (e) => e.status === 413 && /30000/.test(e.message));
   // the limit is on the trimmed text
   assert.equal((await parseMemory(" " + "a".repeat(MAX_CONTENT_CHARS) + " ")).content.length, MAX_CONTENT_CHARS);
+});
+
+test("adminOnlyTags restricts capsule, canonical, profile and person tags but allows profile-proposal", () => {
+  assert.deepEqual(
+    adminOnlyTags(["plain", "profile-proposal", "auto-capture", "status:canonical", "capsule:core", "capsule-slot:identity", "profile", "person", "person:bob"]),
+    ["status:canonical", "capsule:core", "capsule-slot:identity", "profile", "person", "person:bob"],
+  );
 });
