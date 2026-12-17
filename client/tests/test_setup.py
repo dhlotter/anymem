@@ -11,6 +11,8 @@ import re
 import stat
 import sys
 import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -633,6 +635,91 @@ check("a Paid store gets the bigger nightly budget, Free and no plan keep the Wo
       and "NIGHTLY_SUBREQUESTS" not in worker.vars_for({"vars": {}}, None, "free") and "NIGHTLY_SUBREQUESTS" not in worker.vars_for({"vars": {}}, None))
 check("a nightly budget in the config file wins over the plan", worker.vars_for({"vars": {"NIGHTLY_SUBREQUESTS": "900"}}, None, "paid")["NIGHTLY_SUBREQUESTS"] == "900")
 check("no ALLOWED_HOSTS in the committed file means none is uploaded", "ALLOWED_HOSTS" not in worker.vars_for({"vars": {}}, None))
+
+# ------------------------------------------------------------------ cf.Client transport safety
+def _raises(exc_type, fn):
+    try:
+        fn()
+    except exc_type as err:
+        return err
+    return None
+
+
+check("cf.Client rejects non-localhost http:// base URLs",
+      _raises((ValueError, cf.CfError), lambda: cf.Client("inert-marker-token", "acct-test", base="http://api.example.invalid/client/v4")) is not None)
+check("cf.Client rejects non-HTTP schemes, whitespace, and bad ports",
+      all(_raises((ValueError, cf.CfError), lambda u=u: cf.Client("inert-marker-token", "acct-test", base=u)) is not None
+          for u in ("file:///etc/passwd", "ftp://api.cloudflare.com/client/v4", "https://api.cloudflare.com/client/v4 ", "https://api.cloudflare.com:badport", "http://127.0.0.1.example.invalid/client/v4")))
+check("cf.Client permits https:// and localhost http:// base URLs",
+      cf.Client("inert-marker-token", "acct-test", base="https://api.cloudflare.com/client/v4").base == "https://api.cloudflare.com/client/v4"
+      and cf.Client("inert-marker-token", "acct-test", base="http://127.0.0.1:8787/client/v4").base == "http://127.0.0.1:8787/client/v4"
+      and cf.Client("inert-marker-token", "acct-test", base="http://localhost:8787/client/v4").base == "http://localhost:8787/client/v4"
+      and cf.Client("inert-marker-token", "acct-test", base="http://[::1]:8787/client/v4").base == "http://[::1]:8787/client/v4")
+
+_prev_cf_api = os.environ.get("ANYMEM_CF_API")
+os.environ["ANYMEM_CF_API"] = "http://api.example.invalid/client/v4"
+check("cf.Client rejects non-localhost ANYMEM_CF_API",
+      _raises((ValueError, cf.CfError), lambda: cf.Client("inert-marker-token", "acct-test")) is not None)
+if _prev_cf_api is None:
+    os.environ.pop("ANYMEM_CF_API", None)
+else:
+    os.environ["ANYMEM_CF_API"] = _prev_cf_api
+
+# Two-server redirect check: Server A returns 302 to Server B; cf.Client must fail with CfError and never reach Server B.
+_server_b_hits = []
+
+
+class _ServerB(BaseHTTPRequestHandler):
+    def do_GET(self):
+        _server_b_hits.append(("GET", self.path, self.headers.get("Authorization")))
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"success": true, "result": {}}')
+
+    def do_POST(self):
+        _server_b_hits.append(("POST", self.path, self.headers.get("Authorization")))
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"success": true, "result": {}}')
+
+    def log_message(self, *args):
+        pass
+
+
+_srv_b = HTTPServer(("127.0.0.1", 0), _ServerB)
+_port_b = _srv_b.server_address[1]
+
+
+class _ServerA(BaseHTTPRequestHandler):
+    def _redirect(self):
+        self.send_response(302)
+        self.send_header("Location", "http://127.0.0.1:%d/stolen" % _port_b)
+        self.end_headers()
+
+    do_GET = _redirect
+    do_POST = _redirect
+
+    def log_message(self, *args):
+        pass
+
+
+_srv_a = HTTPServer(("127.0.0.1", 0), _ServerA)
+_port_a = _srv_a.server_address[1]
+threading.Thread(target=_srv_a.serve_forever, daemon=True).start()
+threading.Thread(target=_srv_b.serve_forever, daemon=True).start()
+try:
+    _rc_client = cf.Client("inert-marker-token", "acct-test", base="http://127.0.0.1:%d" % _port_a)
+    _err_call = _raises(cf.CfError, lambda: _rc_client.call("GET", "/test"))
+    check("cf.Client.call raises CfError on 302 without following redirect",
+          _err_call is not None and _err_call.status == 302 and _server_b_hits == [])
+    _err_mp = _raises(cf.CfError, lambda: _rc_client.raw_multipart_with_token("/upload", [("f", "a.txt", "text/plain", b"hi")], "short-lived-token"))
+    check("cf.Client.raw_multipart_with_token raises CfError on 302 without following redirect",
+          _err_mp is not None and _err_mp.status == 302 and _server_b_hits == [])
+finally:
+    _srv_a.shutdown()
+    _srv_b.shutdown()
+    _srv_a.server_close()
+    _srv_b.server_close()
 
 print("\n%d failed" % len(failures) if failures else "\nall passed")
 sys.exit(1 if failures else 0)
