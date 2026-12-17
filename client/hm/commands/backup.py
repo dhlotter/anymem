@@ -14,13 +14,14 @@ import gzip
 import json
 import os
 import re
+import secrets
 import sys
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlencode
 
-from hm import api, config
+from hm import api, cache_file, config
 
 COMMAND = "backup"
 HELP = "save a local copy of the whole store (a fresh export, or the Worker's latest nightly backup)"
@@ -88,7 +89,7 @@ def check(data):
 
 
 def write_backup(data: dict, outdir: Path, keep: int, day: "str | None" = None):
-    outdir.mkdir(parents=True, exist_ok=True)
+    cache_file.private_dir(outdir)
     path = outdir / f"anymem-{day or date.today().isoformat()}.json.gz"
     previous = [p for p in sorted(outdir.glob("anymem-*.json.gz")) if p != path]
     if previous:
@@ -99,11 +100,27 @@ def write_backup(data: dict, outdir: Path, keep: int, day: "str | None" = None):
                 raise BackupError(f"the export has {len(data['entries'])} entries, the last backup had {before}, refusing to replace it", 2)
         except (OSError, ValueError):
             pass
-    tmp = path.with_suffix(".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with gzip.open(os.fdopen(fd, "wb"), "wt", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False)
-    tmp.replace(path)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+        except (AttributeError, OSError):
+            pass
+        try:
+            raw = os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with raw, gzip.open(raw, "wt", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
     cutoff = date.today() - timedelta(days=keep)
     pruned = 0
     for p in outdir.glob("anymem-*.json.gz"):
