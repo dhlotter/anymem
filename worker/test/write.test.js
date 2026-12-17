@@ -267,6 +267,54 @@ test("a device write contradicting an active system or import memory keeps both 
   assert.equal((await status(app, old.id)).superseded_by, adminRes.json.id);
 });
 
+test("a device write never supersedes a memory that becomes admin-held while the conflict check runs", async () => {
+  for (const promote of [
+    (app, id) => app.call("/status", { method: "POST", body: { id, status: "canonical" } }),
+    (app, id) => app.call("/update", { method: "POST", body: { id, tags: ["capsule:core"] } }),
+  ]) {
+    const { app } = await setup({ "contradiction-detect": { match: 1 }, "contradiction-confirm": NEW_WINS });
+    const { token } = (await app.call("/devices", { method: "POST", body: { label: "laptop" } })).json;
+    const old = (await put(app, OLD_FACT)).json;
+    app.clock.t += 1000;
+
+    let promoted = false;
+    const origRun = app.env.AI.run.bind(app.env.AI);
+    app.env.AI.run = async (model, input) => {
+      if (!promoted && input?.messages?.some((m) => String(m.content).includes("Compare a NEW memory"))) {
+        promoted = true;
+        assert.equal((await promote(app, old.id)).status, 200);
+      }
+      return origRun(model, input);
+    };
+
+    const devRes = await app.call("/capture", { method: "POST", body: { content: NEW_FACT, origin: "explicit" }, token });
+    assert.equal(devRes.status, 200);
+    assert.deepEqual(devRes.json.kept_both, { id: old.id, reason: "admin_only" });
+    assert.equal(devRes.json.replaced, undefined);
+    assert.equal(await counter(app, "conflicts.kept_both.admin_only"), 1);
+    const kept = await status(app, old.id);
+    assert.equal(kept.valid_until, null);
+    assert.equal(kept.superseded_by, null);
+    assert.equal(await liveCount(app), 2);
+  }
+});
+
+test("similarity warnings and near-duplicate refusal still apply to visible admin-origin memories for device writes", async () => {
+  const { app } = await setup();
+  const { token } = (await app.call("/devices", { method: "POST", body: { label: "laptop" } })).json;
+  const nearBase = (await put(app, BASE_30, { origin: "import" })).json;
+  const dup = await app.call("/capture", { method: "POST", body: { content: SWAP_30, origin: "explicit" }, token });
+  assert.equal(dup.status, 200);
+  assert.equal(dup.json.duplicate, true);
+  assert.equal(dup.json.matchId, nearBase.id);
+
+  const warnBase = (await put(app, TEN, { origin: "system" })).json;
+  const warn = await app.call("/capture", { method: "POST", body: { content: TEN_NINE, origin: "explicit" }, token });
+  assert.equal(warn.status, 200);
+  assert.equal(warn.json.warning, "similar");
+  assert.equal(warn.json.matchId, warnBase.id);
+});
+
 test("an old memory over 1500 characters is never replaced, reason too_long", async () => {
   const long = `${OLD_FACT} `.repeat(30);
   assert.ok(long.length > 1500);
