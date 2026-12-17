@@ -227,3 +227,45 @@ test("keywordSearch handles all memories hidden from a restricted device without
   assert.ok(Number.isFinite(unrestricted.hits[0].coverage));
 });
 
+test("GET /subject and GET /subjects: a closed device does not count hidden private members on a retired shared subject", async () => {
+  const { app, w, closed, open } = await world();
+  const oldProj = await addSubject(app, { slug: "old-proj", kind: "project", name: "Old Project" });
+  await about(app, w.hidden, oldProj);
+
+  await app.call("/subject/update", { method: "POST", body: { slug: "old-proj", status: "retired" } });
+
+  const closedGet = await get(app, closed, "/subject?slug=old-proj");
+  assert.equal(closedGet.status, 200);
+  assert.equal(closedGet.json.subject.member_count, 0);
+  assert.deepEqual(closedGet.json.subject.members, []);
+
+  const closedList = await get(app, closed, "/subjects?status=retired");
+  assert.equal(closedList.status, 200);
+  const closedListed = closedList.json.subjects.find((s) => s.slug === "old-proj");
+  assert.ok(closedListed);
+  assert.equal(closedListed.member_count, 0);
+
+  for (const call of [(p) => get(app, open, p), (p) => app.call(p)]) {
+    const res = await call("/subject?slug=old-proj");
+    assert.equal(res.status, 200);
+    assert.equal(res.json.subject.member_count, 1);
+    assert.deepEqual(res.json.subject.members.map((m) => m.id), [w.hidden]);
+    const listRes = await call("/subjects?status=retired");
+    assert.equal(listRes.json.subjects.find((s) => s.slug === "old-proj").member_count, 1);
+  }
+
+  // Retiring a shared subject with both a private-linked member and a plain shared member hides only the private one.
+  await app.call("/subject/update", { method: "POST", body: { slug: "cottage", status: "retired" } });
+  const closedCottage = await get(app, closed, "/subject?slug=cottage");
+  assert.equal(closedCottage.json.subject.member_count, 1);
+  assert.deepEqual(closedCottage.json.subject.members.map((m) => m.id), [w.shared]);
+  const closedCottageListed = (await get(app, closed, "/subjects?status=retired")).json.subjects.find((s) => s.slug === "cottage");
+  assert.equal(closedCottageListed.member_count, 1);
+
+  for (const call of [(p) => get(app, open, p), (p) => app.call(p)]) {
+    const res = await call("/subject?slug=cottage");
+    assert.equal(res.json.subject.member_count, 2);
+    assert.deepEqual(res.json.subject.members.map((m) => m.id).sort(), [w.mixed, w.shared].sort());
+    assert.equal((await call("/subjects?status=retired")).json.subjects.find((s) => s.slug === "cottage").member_count, 2);
+  }
+});
