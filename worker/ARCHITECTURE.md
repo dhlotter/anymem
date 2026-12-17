@@ -527,7 +527,7 @@ Origin comes from `origin`, else from `source` (`session-capture` is capture, `c
    A refusal is HTTP 422 `{ok: false, error, code: "refused", reason}`. The reasons are `secret`, `instruction`, `injected_block`,
    `blocked_topic` and `sensitive`.
 3. **Limit.** `limits.js`. More than 40 writes per device token in a rolling 10 minutes is HTTP 429, across every write route (`/capture`,
-   `/update`, `/append`, `/status`, `/forget`, `/restore`, `/undo`, `/link`, `/unlink`), not only captures. The reply is
+   `/update`, `/append`, `/status`, `/forget`, `/restore`, `/undo`, `/link`, `/unlink`, `/vectorize-probe`), not only captures. The reply is
    `{error, code: "rate_limited", retry_after}` with a `Retry-After` header. The admin token and a browser login are not counted. Each write is a
    `write_counter` row keyed by its own millisecond, so the count is exact. A refused attempt gives its slot back, so hammering
    does not extend the wait. Nothing is held. Writes refused by a screen are not counted. Duplicates are.
