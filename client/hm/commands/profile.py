@@ -217,7 +217,9 @@ def apply_stated(items: list, transcript: str, now: float | None = None) -> list
 def find(rows: list) -> dict | None:
     """The profile memory among rows listed by tag: the one named profile, not a person or anything else."""
     for r in rows or []:
-        if isinstance(r, dict) and "profile" in (r.get("tags") or []) and re.search(r"^name:\s*profile\s*$", str(r.get("content", "")), re.M):
+        if (isinstance(r, dict) and "profile" in (r.get("tags") or [])
+                and r.get("origin") in (None, "profile")
+                and re.search(r"^name:\s*profile\s*$", str(r.get("content", "")), re.M)):
             return r
     return None
 

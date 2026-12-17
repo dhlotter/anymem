@@ -57,17 +57,18 @@ test("a device token cannot write admin only origins, capsule tags or canonical 
     assert.match(res.json.error, /cannot write origin/);
   }
   assert.equal((await post(app, "/capture", { content: "device person note", source: "person" }, { token })).status, 403, "source maps to the same origin");
-  for (const tags of [["capsule:core"], ["capsule-slot:identity"], ["status:canonical"]]) {
-    const res = await post(app, "/capture", { content: `device note tagged ${tags[0]}`, tags }, { token });
+  for (const tags of [["capsule:core"], ["capsule-slot:identity"], ["status:canonical"], ["profile"], ["person"], ["person:bob"]]) {
+    const res = await post(app, "/capture", { content: `device note tagged ${tags[0]}`, origin: "explicit", tags }, { token });
     assert.equal(res.status, 403, tags[0]);
     assert.equal(res.json.code, "admin_only");
   }
   assert.equal((await app.call("/list", { token })).json.entries.length, 0, "a refused write stores nothing");
   assert.equal((await post(app, "/capture", { content: "device plain note", origin: "explicit", tags: ["alpha"] }, { token })).status, 200);
+  assert.equal((await post(app, "/capture", { content: "device proposal note", origin: "explicit", tags: ["profile-proposal", "status:pending"] }, { token })).status, 200);
   assert.equal((await post(app, "/capture", { content: "device session note", source: "session-capture" }, { token })).status, 200);
 
   const id = (await capture(app, "a plain memory")).id;
-  for (const body of [{ id, tags: ["capsule:core"] }, { id, tags: ["status:canonical"] }]) {
+  for (const body of [{ id, tags: ["capsule:core"] }, { id, tags: ["status:canonical"] }, { id, tags: ["profile"] }, { id, tags: ["person"] }, { id, tags: ["person:bob"] }]) {
     const res = await post(app, "/update", body, { token });
     assert.equal(res.status, 403, JSON.stringify(body));
     assert.equal(res.json.code, "admin_only");

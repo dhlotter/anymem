@@ -161,6 +161,7 @@ def resolve_day(value: str, now: float | None = None) -> str:
 def rows_all() -> list:
     rows = api.list_all({"tag": "person", "n": 100})
     return [r for r in rows if "person" in (r.get("tags") or [])
+            and r.get("origin") in (None, "person")
             and re.search(r"^name:\s*person-", str(r.get("content", "")), re.M)]
 
 

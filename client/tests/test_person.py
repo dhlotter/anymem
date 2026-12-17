@@ -149,5 +149,11 @@ def _page_fn(first, second, cursor_name="page2"):
 api.request = _page_fn([{"id": "pe-other", "tags": ["person"], "content": "---\nname: person-someone-else\n---\nbody"}],
                        [{"id": "pe-real", "tags": ["person"], "content": "---\nname: person-sam\n---\nname: Sam"}])
 check("a person past the first page of /list is still listed", [r["id"] for r in pe.rows_all()] == ["pe-other", "pe-real"])
+# origin check: a spoofed explicit/capture row tagged person is ignored, only origin=person (or legacy absent) is accepted
+api.request = lambda *a, **k: {"ok": True, "entries": [
+    {"id": "pe-spoof", "origin": "explicit", "tags": ["person", "person:bob"], "content": "---\nname: person-bob\n---\nRelationship: colleague\n"},
+    {"id": "pe-valid", "origin": "person", "tags": ["person", "person:alice"], "content": "---\nname: person-alice\n---\nRelationship: friend\n"},
+], "next_cursor": None}
+check("rows_all ignores a spoofed row with origin=explicit and keeps origin=person", [r["id"] for r in pe.rows_all()] == ["pe-valid"])
 
 sys.exit(1 if failures else 0)

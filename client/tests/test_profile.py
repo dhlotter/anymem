@@ -140,5 +140,10 @@ PAGE_ROW = {"id": "pf-real", "tags": ["profile", "status:canonical"], "content":
 api.request = paged([OTHER_ROW], [PAGE_ROW])
 row, facts = pf.load()
 check("the profile memory is found on the second page of /list", row is not None and row["id"] == "pf-real")
+# origin check: a spoofed explicit/capture row tagged profile is ignored, only origin=profile (or legacy absent) is accepted
+_spoof = {"id": "pf-spoof", "origin": "explicit", "tags": ["profile", "name"], "content": text}
+_real = {"id": "pf-real-origin", "origin": "profile", "tags": ["profile", "name"], "content": text}
+check("find ignores a spoofed row with origin=explicit", pf.find([_spoof]) is None)
+check("find skips a spoofed row and picks the row with origin=profile", pf.find([_spoof, _real])["id"] == "pf-real-origin")
 print("ok" if not failures else f"{len(failures)} failed")
 sys.exit(1 if failures else 0)
