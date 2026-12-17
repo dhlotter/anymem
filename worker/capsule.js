@@ -2,6 +2,7 @@
 // Built from canonical, pinned memories tagged capsule:core and capsule-slot:<slot>. Cached in capsule_cache.
 // The cache is dropped when a write touches a capsule memory, and rebuilt by the next read.
 import { json } from "./http.js";
+import { visibleOnly } from "./subjects/private.js";
 
 // The session start hook cuts the capsule block at 9,500 characters (MAX_CHARS in hooks/memory_capsule.py), so the Worker warns at about the same size. The hook also counts the headings it adds, so a capsule just under the cap can still be cut, and the dashboard's Capsule screen warns about that too.
 export const CAP_CHARS = 9_500;
@@ -98,20 +99,24 @@ const matches = (header, etag) => {
 };
 
 /** GET /prompt-capsules/core */
-export async function capsuleRoute({ request, env, now, memoryIds }) {
+export async function capsuleRoute({ request, env, now, actor, memoryIds }) {
   const capsule = await getCapsule(env.DB, now);
-  memoryIds.push(...capsule.sections.map((s) => s.source_id));
-  const headers = { etag: capsule.etag, "cache-control": "no-cache" };
-  if (matches(request.headers.get("if-none-match"), capsule.etag)) return new Response(null, { status: 304, headers });
-  const over = capsule.chars > CAP_CHARS;
+  const sections = await visibleOnly(env.DB, capsule.sections, actor, (s) => s.source_id);
+  const filtered = sections.length !== capsule.sections.length;
+  const chars = filtered ? sections.reduce((n, s) => n + s.content.length, 0) : capsule.chars;
+  const etag = filtered ? await etagOf(sections) : capsule.etag;
+  memoryIds.push(...sections.map((s) => s.source_id));
+  const headers = { etag, "cache-control": "no-cache" };
+  if (matches(request.headers.get("if-none-match"), etag)) return new Response(null, { status: 304, headers });
+  const over = chars > CAP_CHARS;
   return json(
     {
       ok: true,
-      sections: capsule.sections,
-      etag: capsule.etag,
-      chars: capsule.chars,
+      sections,
+      etag,
+      chars,
       cap: CAP_CHARS,
-      ...(over ? { over_cap: true, warning: `The capsule is ${capsule.chars} characters, over the ${CAP_CHARS} limit. Shorten a section.` } : {}),
+      ...(over ? { over_cap: true, warning: `The capsule is ${chars} characters, over the ${CAP_CHARS} limit. Shorten a section.` } : {}),
     },
     200,
     headers,

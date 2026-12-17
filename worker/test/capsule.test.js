@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ADMIN_TOKEN, createApp } from "./helpers/app.js";
+import { addSubject, device } from "./helpers/subjects.js";
 import { raw } from "./helpers/ui.js";
 import { compareSlots, etagOf, CAP_CHARS } from "../capsule.js";
 
@@ -219,4 +220,95 @@ test("reading the capsule is audited with the source ids", async () => {
   await capsule(app);
   const rows = (await app.call("/audit?route=/prompt-capsules/core")).json.entries;
   assert.deepEqual(rows[0].memory_ids, [id]);
+});
+
+test("private capsule sections are hidden from restricted devices without mutating capsule_cache", async () => {
+  const app = await createApp();
+  const sharedId = await addCapsule(app, "identity", "Shared identity note");
+  const privateId = await addCapsule(app, "constraints", "PRIVATE_MARKER secret constraint");
+  const privateSubjectId = await addSubject(app, { slug: "health", kind: "topic", name: "Health", scope: "private" });
+  const linkRes = await post(app, "/link", { source_id: privateId, target_id: privateSubjectId, type: "about" });
+  assert.equal(linkRes.status, 200);
+
+  const restricted = await device(app, { allowPrivate: false, label: "restricted" });
+  const unrestricted = await device(app, { allowPrivate: true, label: "unrestricted" });
+
+  // Restricted device gets 404 on /entry for the private capsule memory
+  assert.equal((await app.call(`/entry?id=${privateId}`, { token: restricted.token })).status, 404);
+
+  // Admin populates capsule_cache and sees both sections
+  const adminRes = await capsule(app, { token: ADMIN_TOKEN });
+  assert.equal(adminRes.status, 200);
+  assert.deepEqual(adminRes.json.sections.map((s) => s.source_id), [sharedId, privateId]);
+  const cacheBefore = await app.env.DB.prepare("SELECT body, etag FROM capsule_cache WHERE id = 1").first();
+  assert.ok(cacheBefore);
+
+  // Unrestricted device sees all sections and the same cached ETag
+  const openRes = await capsule(app, { token: unrestricted.token });
+  assert.equal(openRes.status, 200);
+  assert.deepEqual(openRes.json.sections.map((s) => s.source_id), [sharedId, privateId]);
+  assert.equal(openRes.json.etag, adminRes.json.etag);
+  assert.equal(openRes.json.chars, adminRes.json.chars);
+
+  // Restricted device sees only the shared section, recomputed chars, and a distinct ETag
+  const restrictedRes = await capsule(app, { token: restricted.token });
+  assert.equal(restrictedRes.status, 200);
+  assert.deepEqual(restrictedRes.json.sections.map((s) => s.source_id), [sharedId]);
+  assert.ok(restrictedRes.json.sections.every((s) => !s.content.includes("PRIVATE_MARKER")));
+  assert.equal(restrictedRes.json.chars, "Shared identity note".length);
+  assert.notEqual(restrictedRes.json.etag, adminRes.json.etag);
+  assert.equal(restrictedRes.json.etag, await etagOf(restrictedRes.json.sections));
+  assert.equal(restrictedRes.headers.get("etag"), restrictedRes.json.etag);
+
+  // Audit log for the restricted device records only visible source ids
+  const auditRows = (await app.call("/audit?route=/prompt-capsules/core")).json.entries;
+  assert.deepEqual(auditRows[0].memory_ids, [sharedId]);
+
+  // If-None-Match: restricted device sending admin's ETag misses (200); sending its own filtered ETag hits (304)
+  const miss = await raw(app, "/prompt-capsules/core", {
+    token: restricted.token,
+    jwt: app.serviceJwt(),
+    headers: { "if-none-match": adminRes.json.etag },
+  });
+  assert.equal(miss.status, 200);
+  assert.deepEqual((await miss.json()).sections.map((s) => s.source_id), [sharedId]);
+
+  const hit = await raw(app, "/prompt-capsules/core", {
+    token: restricted.token,
+    jwt: app.serviceJwt(),
+    headers: { "if-none-match": restrictedRes.json.etag },
+  });
+  assert.equal(hit.status, 304);
+  assert.equal(await hit.text(), "");
+  assert.equal(hit.headers.get("etag"), restrictedRes.json.etag);
+
+  // capsule_cache is untouched and subsequent admin reads still return all sections
+  const cacheAfter = await app.env.DB.prepare("SELECT body, etag FROM capsule_cache WHERE id = 1").first();
+  assert.deepEqual(cacheAfter, cacheBefore);
+  const adminAfter = await capsule(app, { token: ADMIN_TOKEN });
+  assert.deepEqual(adminAfter.json.sections.map((s) => s.source_id), [sharedId, privateId]);
+  assert.equal(adminAfter.json.etag, adminRes.json.etag);
+});
+
+test("when all capsule sections are hidden from a restricted device, it gets an empty capsule and empty ETag", async () => {
+  const app = await createApp();
+  const privateId = await addCapsule(app, "identity", "a".repeat(CAP_CHARS + 50));
+  const privateSubjectId = await addSubject(app, { slug: "vault", kind: "topic", name: "Vault", scope: "private" });
+  await post(app, "/link", { source_id: privateId, target_id: privateSubjectId, type: "about" });
+
+  const restricted = await device(app, { allowPrivate: false, label: "restricted" });
+
+  // Admin sees the over-cap section and warning
+  const adminRes = await capsule(app, { token: ADMIN_TOKEN });
+  assert.equal(adminRes.json.sections.length, 1);
+  assert.equal(adminRes.json.over_cap, true);
+
+  // Restricted device sees empty sections, chars: 0, no over_cap warning, and etagOf([])
+  const restrictedRes = await capsule(app, { token: restricted.token });
+  assert.equal(restrictedRes.status, 200);
+  assert.deepEqual(restrictedRes.json.sections, []);
+  assert.equal(restrictedRes.json.chars, 0);
+  assert.equal(restrictedRes.json.over_cap, undefined);
+  assert.equal(restrictedRes.json.etag, await etagOf([]));
+  assert.notEqual(restrictedRes.json.etag, adminRes.json.etag);
 });
