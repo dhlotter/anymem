@@ -215,17 +215,15 @@ def apply_stated(items: list, transcript: str, now: float | None = None) -> list
 
 
 def find(rows: list) -> dict | None:
-    """The profile memory among rows listed by tag: the one named profile, not a person or anything else."""
+    """The profile memory among rows listed by tag: the one with origin profile named profile, not a person or anything else."""
     for r in rows or []:
-        if (isinstance(r, dict) and "profile" in (r.get("tags") or [])
-                and r.get("origin") in (None, "profile")
-                and re.search(r"^name:\s*profile\s*$", str(r.get("content", "")), re.M)):
+        if isinstance(r, dict) and r.get("origin") == "profile" and "profile" in (r.get("tags") or []) and re.search(r"^name:\s*profile\s*$", str(r.get("content", "")), re.M):
             return r
     return None
 
 
 def load() -> tuple:
-    row = find(api.list_all({"tag": "profile", "n": 100}))
+    row = find(api.list_all({"origin": "profile", "tag": "profile", "n": 100}))
     return row, (parse(row["content"]) if row else {})
 
 

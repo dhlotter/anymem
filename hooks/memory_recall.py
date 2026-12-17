@@ -300,7 +300,7 @@ def profile_lines(prompt: str) -> list:
         wait = _left(min(_timeout(), PROFILE_CAP))
         if wait < MIN_CALL:
             return []
-        rows = _within(wait, lambda: hm_api.request("GET", "/list?tag=profile&n=10", timeout=wait, settings=settings))
+        rows = _within(wait, lambda: hm_api.request("GET", "/list?origin=profile&tag=profile&n=10", timeout=wait, settings=settings))
         row = hm_profile.find(shapes.entries(rows))
         return hm_profile.lookup(text, hm_profile.parse(row["content"])) if row else []
     except Exception:

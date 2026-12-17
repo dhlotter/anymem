@@ -5,7 +5,7 @@ import { indexMemories } from "../search/indexer.js";
 import { clearBeforeLink, clearCiting } from "../subjects/clear.js";
 import { canSee, hiddenIds } from "../subjects/private.js";
 import { REASONS, screenExplicit } from "../write/screen.js";
-import { adminHeld, adminOnlyMessage, adminOnlyTags, LINK_TYPES, normalizeTags, RESERVED_LINK_TYPES, STATUSES, TYPES } from "./parse.js";
+import { adminHeld, adminOnlyMessage, adminOnlyTags, liftHashtags, LINK_TYPES, normalizeTags, parseFrontmatter, RESERVED_LINK_TYPES, STATUSES, TYPES } from "./parse.js";
 import { createStore, ORIGINS, SORTS } from "./store.js";
 
 const MAX_INT = Number.MAX_SAFE_INTEGER;
@@ -115,7 +115,8 @@ export async function update(c) {
   if (body.content === undefined && body.tags === undefined) throw badRequest("Send content, tags or both.");
   if (body.content !== undefined && typeof body.content !== "string") throw badRequest("content must be a string.");
   if (body.if_updated_at !== undefined && !Number.isSafeInteger(body.if_updated_at)) throw badRequest("if_updated_at must be a whole number of milliseconds.");
-  const restricted = actor.kind === "device" ? adminOnlyTags(normalizeTags(body.tags)) : [];
+  const contentTags = typeof body.content === "string" ? liftHashtags(parseFrontmatter(body.content.trim()).body) : [];
+  const restricted = actor.kind === "device" ? adminOnlyTags(normalizeTags([...normalizeTags(body.tags), ...contentTags])) : [];
   if (restricted.length) throw forbidden(adminOnlyMessage(restricted), "admin_only");
   if (typeof body.content === "string") refuseSecret(body.content);
   await guardDevice(c, id);
@@ -127,9 +128,11 @@ export async function update(c) {
 
 /** POST /append {id, addition} */
 export async function append(c) {
-  const { request, env, now, maxBody, memoryIds } = c;
+  const { request, env, now, maxBody, memoryIds, actor } = c;
   const body = await readJson(request, maxBody);
   const id = idOf(body.id);
+  const restricted = actor.kind === "device" && typeof body.addition === "string" ? adminOnlyTags(liftHashtags(body.addition)) : [];
+  if (restricted.length) throw forbidden(adminOnlyMessage(restricted), "admin_only");
   if (typeof body.addition === "string") refuseSecret(body.addition);
   await guardDevice(c, id);
   memoryIds.push(id);
