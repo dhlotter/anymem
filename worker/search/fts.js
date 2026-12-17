@@ -4,6 +4,8 @@
 // The vocabulary table of a trigram index lists trigrams, not words, so a word's document frequency is counted here with
 // one query per word instead.
 
+import { hiddenWhere, mayBeRestricted } from "../subjects/private.js";
+
 const MIN_TERM_CHARS = 3;
 const MAX_TERMS = 16;
 const MAX_MATCHES = 1000;
@@ -61,21 +63,31 @@ export const idf = (total, df) => Math.log(1 + (total - df + 0.5) / (df + 0.5));
  * words has a low coverage. The reply gives the number of query words too.
  * @param {any} db
  * @param {string} query
- * @param {{limit?: number}} [opts]
+ * @param {{limit?: number, actor?: {kind: string, id: string}}} [opts]
  * @returns {Promise<{hits: {id: string, score: number, coverage: number, terms: {term: string, level: 1 | 2, idf: number}[]}[], words: number}>} hits best first
  */
-export async function keywordSearch(db, query, { limit = 50 } = {}) {
+export async function keywordSearch(db, query, { limit = 50, actor } = {}) {
   const tokens = queryTokens(query);
   const terms = tokens.map((t) => t.term);
   if (!terms.length) return { hits: [], words: 0 };
   const quoted = terms.map((t) => `"${t.replace(/"/g, '""')}"`);
   // The document frequency is a COUNT, so it is exact. The id lists are capped for the scoring only, and a COUNT returns
   // one row where the id list returned up to MAX_MATCHES. Before, the cap also stood in for the frequency, which skewed idf.
-  const count = "SELECT COUNT(*) AS n FROM memory_fts WHERE memory_fts MATCH ?";
-  const sql = "SELECT memory_id FROM memory_fts WHERE memory_fts MATCH ? LIMIT ?";
+  const restricted = mayBeRestricted(actor);
+  const hideFts = restricted ? ` AND NOT ${hiddenWhere("memory_fts.memory_id")}` : "";
+  const actorArg = restricted ? [actor.id] : [];
+  const totalSql = restricted
+    ? db.prepare(`SELECT COUNT(*) AS n FROM memories m WHERE m.deleted_at IS NULL AND NOT ${hiddenWhere("m.id")}`).bind(actor.id)
+    : db.prepare("SELECT COUNT(*) AS n FROM memories WHERE deleted_at IS NULL");
+  const count = `SELECT COUNT(*) AS n FROM memory_fts WHERE memory_fts MATCH ?${hideFts}`;
+  const sql = `SELECT memory_id FROM memory_fts WHERE memory_fts MATCH ?${hideFts} LIMIT ?`;
   const [total, ...rest] = await db.batch([
-    db.prepare("SELECT COUNT(*) AS n FROM memories WHERE deleted_at IS NULL"),
-    ...quoted.flatMap((q) => [db.prepare(count).bind(q), db.prepare(sql).bind(q, MAX_MATCHES), db.prepare(sql).bind(`{name description} : ${q}`, MAX_MATCHES)]),
+    totalSql,
+    ...quoted.flatMap((q) => [
+      db.prepare(count).bind(q, ...actorArg),
+      db.prepare(sql).bind(q, ...actorArg, MAX_MATCHES),
+      db.prepare(sql).bind(`{name description} : ${q}`, ...actorArg, MAX_MATCHES),
+    ]),
   ]);
   const n = total.results[0].n;
   const byMemory = new Map();

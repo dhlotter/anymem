@@ -2,8 +2,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { hiddenIds, canSee, visibleOnly } from "../subjects/private.js";
+import { keywordSearch } from "../search/fts.js";
 import { appWith, note } from "./helpers/search.js";
-import { device, wire } from "./helpers/subjects.js";
+import { about, addSubject, device, wire } from "./helpers/subjects.js";
 
 const SAMPLE = [
   note("vet-visit", "The vet visit", "Pip saw the vet about a limp"),
@@ -177,3 +178,52 @@ test("GET /ui/api/memory-extras: a hidden memory is a 404, and the names of hidd
   assert.deepEqual((await extras(open, w.mixed)).json.links.map((l) => l.id).sort(), [w.cottage, w.pip].sort());
   assert.equal((await app.call(`/ui/api/memory-extras?id=${w.hidden}`)).status, 200);
 });
+
+test("GET /recall?explain=1: a device without allow_private gets identical coverage and keyword_terms for a private-only token and an absent token", async () => {
+  const { app, ids } = await appWith([
+    note("private-secret", "Private secret", "contains privatetoken only"),
+    note("mixed-note", "Mixed note", "shared with cottage"),
+    note("shared-note", "Shared note", "cottage roof repair"),
+    note("public-note", "Public note", "contains publicmarker here"),
+  ]);
+  await wire(app, ids);
+  const closed = await device(app, { allowPrivate: false });
+  const open = await device(app, { allowPrivate: true });
+
+  const probePresent = await get(app, closed, "/recall?query=publicmarker+privatetoken&explain=1");
+  const probeAbsent = await get(app, closed, "/recall?query=publicmarker+absenttoken&explain=1");
+  assert.equal(probePresent.status, 200);
+  assert.equal(probeAbsent.status, 200);
+  assert.equal(probePresent.json.results[0].id, ids[3]);
+  assert.equal(probeAbsent.json.results[0].id, ids[3]);
+  assert.ok(!probePresent.json.results.some((r) => r.id === ids[0]), "private memory is never returned");
+  assert.equal(probePresent.json.results[0].why.coverage, probeAbsent.json.results[0].why.coverage);
+  assert.deepEqual(probePresent.json.results[0].why.keyword_terms, probeAbsent.json.results[0].why.keyword_terms);
+
+  // An unrestricted device and the admin token still see normal private IDF weighting.
+  for (const call of [(p) => get(app, open, p), (p) => app.call(p)]) {
+    const present = await call("/recall?query=publicmarker+privatetoken&explain=1");
+    const absent = await call("/recall?query=publicmarker+absenttoken&explain=1");
+    const pubPresent = present.json.results.find((r) => r.id === ids[3]);
+    const pubAbsent = absent.json.results.find((r) => r.id === ids[3]);
+    assert.ok(pubPresent && pubAbsent);
+    assert.notEqual(pubPresent.why.coverage, pubAbsent.why.coverage, "unrestricted caller sees private token df in coverage");
+  }
+});
+
+test("keywordSearch handles all memories hidden from a restricted device without NaN or errors", async () => {
+  const { app, ids } = await appWith([note("only-private", "Only private", "contains secretword")]);
+  const pip = await addSubject(app, { slug: "pip", kind: "pet", name: "Pip", scope: "private" });
+  await about(app, ids[0], pip);
+  const closed = await device(app, { allowPrivate: false });
+  const open = await device(app, { allowPrivate: true });
+
+  const restricted = await keywordSearch(app.env.DB, "secretword", { actor: actorOf(closed) });
+  assert.deepEqual(restricted, { hits: [], words: 1 });
+
+  const unrestricted = await keywordSearch(app.env.DB, "secretword", { actor: actorOf(open) });
+  assert.equal(unrestricted.hits.length, 1);
+  assert.equal(unrestricted.hits[0].id, ids[0]);
+  assert.ok(Number.isFinite(unrestricted.hits[0].coverage));
+});
+
