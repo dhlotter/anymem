@@ -14,11 +14,39 @@ import os
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
 DEFAULT_BASE = "https://api.cloudflare.com/client/v4"
 USER_AGENT = "anymem-setup/2"
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
+
+
+def url_problem(url: str) -> str:
+    """Why this Cloudflare API address must not receive the token, or "" when it may. Plain http is only accepted for this machine."""
+    if any(ch.isspace() for ch in url):
+        return "it contains a space"
+    try:
+        parts = urllib.parse.urlsplit(url)
+        parts.port  # raises ValueError for a port that is not a number
+    except ValueError as e:
+        return str(e)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return "it has no http:// or https:// scheme and host"
+    if parts.scheme == "http" and parts.hostname not in LOCAL_HOSTS:
+        return "plain http would send the token in the clear, use https://"
+    return ""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse to follow a redirect, so the API token never reaches a host that was not configured."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
 
 
 class CfError(Exception):
@@ -47,6 +75,9 @@ class Client:
         self.token = token
         self.account_id = account_id
         self.base = (base or os.environ.get("ANYMEM_CF_API") or DEFAULT_BASE).rstrip("/")
+        problem = url_problem(self.base)
+        if problem:
+            raise ValueError("the Cloudflare API address is not usable (%s)" % problem)
         self.dry_run = dry_run
         self.say = say
         self.sleep = sleep
@@ -61,10 +92,10 @@ class Client:
             headers["Content-Type"] = content_type
         req = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
+            with _OPENER.open(req, timeout=120) as resp:
                 return resp.status, resp.read()
         except urllib.error.HTTPError as e:
-            return e.code, e.read()
+            return e.code, e.read() if e.fp is not None else b""
         except (urllib.error.URLError, OSError) as e:
             raise CfError(0, [], "could not reach Cloudflare (%s)" % clean(getattr(e, "reason", e)), method, path) from None
 
@@ -86,10 +117,10 @@ class Client:
             body = {}
         if not isinstance(body, dict):
             body = {}
-        if status >= 400 or body.get("success") is False:
+        if status >= 300 or body.get("success") is False:
             errors = [e for e in (body.get("errors") or []) if isinstance(e, dict)]
             codes = [e.get("code") for e in errors if isinstance(e.get("code"), int)]
-            message = "; ".join(clean(e.get("message", "")) for e in errors) or "no detail"
+            message = "; ".join(clean(e.get("message", "")) for e in errors) or ("unexpected redirect" if 300 <= status < 400 else "no detail")
             raise CfError(status, codes, message, method, path)
         return body
 
