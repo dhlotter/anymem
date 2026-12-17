@@ -82,10 +82,10 @@ export const isPinnedByTags = (tags) => tags.some((t) => t === "capsule:core" ||
 /** Origins only the admin token or a browser login may write. A device token gets a 403 for them. */
 export const ADMIN_ORIGINS = ["profile", "person", "system", "import"];
 
-/** The tags only the admin token or a browser login may set: the core capsule tags and the canonical status. */
-export const adminOnlyTags = (tags) => tags.filter((t) => t === "status:canonical" || t === "capsule:core" || t.startsWith("capsule-slot:"));
+/** The tags only the admin token or a browser login may set: the core capsule tags, the canonical status, and profile/person tags. */
+export const adminOnlyTags = (tags) => tags.filter((t) => t === "status:canonical" || t === "capsule:core" || t.startsWith("capsule-slot:") || t === "profile" || t === "person" || t.startsWith("person:"));
 
-/** What makes an existing memory admin only: an admin origin, capsule tags or the canonical status. Takes an entry. */
+/** What makes an existing memory admin only: an admin origin, capsule/profile/person tags or the canonical status. Takes an entry. */
 export const adminHeld = (e) => [
   ...(ADMIN_ORIGINS.includes(e.origin) ? [`origin ${e.origin}`] : []),
   ...adminOnlyTags(e.tags),

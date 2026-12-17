@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MAX_CONTENT_CHARS, contentHash, liftHashtags, parseFrontmatter, parseMemory } from "../memory/parse.js";
+import { MAX_CONTENT_CHARS, adminHeld, adminOnlyTags, contentHash, liftHashtags, parseFrontmatter, parseMemory } from "../memory/parse.js";
 
 const FM = "---\nname: Tea order\ndescription: How the office likes its tea\nmetadata:\n  type: reference\n---\nBlack tea, no sugar. See #kitchen.";
 
@@ -79,3 +79,15 @@ test("bad input is a 400 and an oversized memory is a 413", async () => {
   // the limit is on the trimmed text
   assert.equal((await parseMemory(" " + "a".repeat(MAX_CONTENT_CHARS) + " ")).content.length, MAX_CONTENT_CHARS);
 });
+
+test("adminOnlyTags and adminHeld restrict profile, person, and person:* tags without blocking profile-proposal", () => {
+  assert.deepEqual(
+    adminOnlyTags(["profile", "person", "person:alvin", "capsule:core", "capsule-slot:identity", "status:canonical", "profile-proposal", "person-note", "plain"]),
+    ["profile", "person", "person:alvin", "capsule:core", "capsule-slot:identity", "status:canonical"],
+  );
+  assert.deepEqual(adminOnlyTags(["profile-proposal", "status:pending", "field:address", "person-note"]), []);
+  assert.deepEqual(adminHeld({ origin: "explicit", tags: ["profile"], status: "active" }), ["profile"]);
+  assert.deepEqual(adminHeld({ origin: "explicit", tags: ["person", "person:alvin"], status: "active" }), ["person", "person:alvin"]);
+  assert.deepEqual(adminHeld({ origin: "explicit", tags: ["profile-proposal"], status: "pending" }), []);
+});
+

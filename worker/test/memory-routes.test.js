@@ -57,25 +57,37 @@ test("a device token cannot write admin only origins, capsule tags or canonical 
     assert.match(res.json.error, /cannot write origin/);
   }
   assert.equal((await post(app, "/capture", { content: "device person note", source: "person" }, { token })).status, 403, "source maps to the same origin");
-  for (const tags of [["capsule:core"], ["capsule-slot:identity"], ["status:canonical"]]) {
+  for (const tags of [["capsule:core"], ["capsule-slot:identity"], ["status:canonical"], ["profile"], ["person"], ["person:alvin"]]) {
     const res = await post(app, "/capture", { content: `device note tagged ${tags[0]}`, tags }, { token });
     assert.equal(res.status, 403, tags[0]);
+    assert.equal(res.json.code, "admin_only");
+  }
+  for (const content of ["device hashtag #profile note", "device hashtag #person note"]) {
+    const res = await post(app, "/capture", { content, origin: "explicit" }, { token });
+    assert.equal(res.status, 403, content);
     assert.equal(res.json.code, "admin_only");
   }
   assert.equal((await app.call("/list", { token })).json.entries.length, 0, "a refused write stores nothing");
   assert.equal((await post(app, "/capture", { content: "device plain note", origin: "explicit", tags: ["alpha"] }, { token })).status, 200);
   assert.equal((await post(app, "/capture", { content: "device session note", source: "session-capture" }, { token })).status, 200);
+  assert.equal((await post(app, "/capture", { content: "device profile proposal", source: "profile-proposal", tags: ["profile-proposal", "status:pending", "field:address"] }, { token })).status, 200, "profile-proposal remains allowed for devices");
 
   const id = (await capture(app, "a plain memory")).id;
-  for (const body of [{ id, tags: ["capsule:core"] }, { id, tags: ["status:canonical"] }]) {
+  for (const body of [{ id, tags: ["capsule:core"] }, { id, tags: ["status:canonical"] }, { id, tags: ["profile"] }, { id, tags: ["person"] }, { id, tags: ["person:alvin"] }, { id, content: "sneak #profile tag" }, { id, content: "sneak #person tag" }]) {
     const res = await post(app, "/update", body, { token });
     assert.equal(res.status, 403, JSON.stringify(body));
     assert.equal(res.json.code, "admin_only");
   }
+  for (const addition of ["append #profile tag", "append #person tag"]) {
+    const res = await post(app, "/append", { id, addition }, { token });
+    assert.equal(res.status, 403, addition);
+    assert.equal(res.json.code, "admin_only");
+  }
+  assert.equal((await post(app, "/update", { id, tags: ["profile-proposal", "status:pending"] }, { token })).status, 200, "profile-proposal update remains allowed for devices");
   const status = await post(app, "/status", { id, status: "canonical" }, { token });
   assert.equal(status.status, 403);
   assert.equal(status.json.code, "admin_only");
-  assert.equal((await app.call(`/entry?id=${id}`)).json.entry.status, "active", "nothing changed");
+  assert.equal((await app.call(`/entry?id=${id}`)).json.entry.status, "pending", "status unchanged by refused canonical");
   assert.equal((await post(app, "/update", { id, content: "device edit", tags: ["plain"] }, { token })).status, 200, "a device may still tag plainly");
   assert.equal((await post(app, "/status", { id, status: "deprecated" }, { token })).status, 200);
 
@@ -85,6 +97,18 @@ test("a device token cannot write admin only origins, capsule tags or canonical 
   assert.equal((await post(app, "/capture", { content: "admin import note", origin: "import" })).status, 200);
   assert.equal((await post(app, "/update", { id, tags: ["capsule:core"] })).status, 200, "the admin token may set the capsule tag");
   assert.equal((await post(app, "/status", { id, status: "canonical" })).status, 200, "and canonical");
+
+  // guardDevice also blocks devices from mutating or undoing an explicit memory that holds profile/person/person:* tags.
+  for (const tag of ["profile", "person", "person:alvin"]) {
+    const taggedId = (await capture(app, `admin tagged explicit ${tag}`, { tags: [tag] })).id;
+    const upd = await post(app, "/update", { id: taggedId, content: "device rewrite", tags: ["plain"] }, { token });
+    assert.equal(upd.status, 403, `guardDevice update ${tag}`);
+    assert.equal(upd.json.code, "admin_only");
+    assert.equal((await post(app, "/update", { id: taggedId, tags: [] })).status, 200, `admin removes ${tag}`);
+    const undo = await post(app, "/undo", { id: taggedId }, { token });
+    assert.equal(undo.status, 403, `guardDevice undo ${tag}`);
+    assert.equal(undo.json.code, "admin_only");
+  }
 });
 
 test("a device token cannot change, strip, undo or forget a memory that holds capsule tags or the canonical status", async () => {
