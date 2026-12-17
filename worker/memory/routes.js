@@ -32,7 +32,7 @@ function oneOf(value, allowed, name) {
 }
 
 /**
- * A device token may not change a memory that holds admin only tags or the canonical status, whatever the request says.
+ * A device token may not change a memory that holds an admin only origin, capsule tags or the canonical status, whatever the request says.
  * Sending the request's own tags is not enough: an update replaces the stored tags, and an undo restores an earlier state,
  * so removing or bringing back a capsule tag is a write too. For an undo the state it would restore is checked as well.
  */
@@ -205,7 +205,7 @@ export async function link(c) {
 }
 
 /**
- * POST /unlink {source_id, target_id, type}. A device token may not touch a link whose end holds capsule tags or the canonical
+ * POST /unlink {source_id, target_id, type}. A device token may not touch a link whose end holds an admin only origin, capsule tags or the canonical
  * status, and may remove only links a user made. A link the system made is remembered as rejected, so the system never remakes it.
  */
 export async function unlink(c) {

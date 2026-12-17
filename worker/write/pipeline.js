@@ -174,7 +174,9 @@ async function run({ env, ctx, now, actorId, actorKind, memoryIds }, w, counters
   const top = neighbours[0];
   // An automatic capture never closes a memory. Of the 12 it replaced in 30 days on a real store, 11 were not contradictions,
   // while a write someone made on purpose was right 8 times in 10. So the check runs for those only.
-  const decision = isCapture ? { action: "none" } : await judgeConflict(env, parsed.content, neighbours, counters);
+  // A device token may never supersede a memory with an admin only origin.
+  const conflictNeighbours = actorKind === "device" ? neighbours.map((n) => (ADMIN_ORIGINS.includes(n.origin) ? { ...n, adminOnly: true } : n)) : neighbours;
+  const decision = isCapture ? { action: "none" } : await judgeConflict(env, parsed.content, conflictNeighbours, counters);
 
   // 9
   const entry = await store.create(

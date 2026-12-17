@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createApp } from "./helpers/app.js";
 import { createStore } from "../memory/store.js";
 import { raw, UI_HEADERS } from "./helpers/ui.js";
+import { addSubject } from "./helpers/subjects.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 const post = (app, path, body, opts = {}) => app.call(path, { method: "POST", body, ...opts });
@@ -110,6 +111,66 @@ test("a device token cannot change, strip, undo or forget a memory that holds ca
   await refused("/undo", { id: plain });
   assert.equal((await app.call(`/entry?id=${plain}`)).json.entry.tags.length, 0, "the undo that would bring the tag back was refused");
   assert.equal((await post(app, "/undo", { id: plain })).status, 200, "the admin token may undo");
+});
+
+test("a device token cannot mutate, trash, restore, undo, link or unlink active non-canonical memories of any admin origin", async () => {
+  const app = await createApp();
+  const { token } = (await post(app, "/devices", { label: "laptop" })).json;
+  const plain = (await capture(app, "a plain memory for linking")).id;
+  const refused = async (path, body, label) => {
+    const res = await post(app, path, body, { token });
+    assert.equal(res.status, 403, `${label}: ${path} ${JSON.stringify(body)}`);
+    assert.equal(res.json.code, "admin_only", `${label}: ${path}`);
+    assert.match(res.json.error, /cannot write origin/, `${label}: ${path}`);
+  };
+
+  for (const origin of ["profile", "person", "system", "import"]) {
+    app.clock.t += 11 * 60 * 1000;
+    const created = await post(app, "/capture", { content: `original ${origin} note`, origin });
+    assert.equal(created.status, 200, origin);
+    const id = created.json.id;
+    // Create a prior version and a user link as admin so /undo and /unlink have real targets.
+    assert.equal((await post(app, "/update", { id, content: `admin edited ${origin} note` })).status, 200, `${origin} admin update`);
+    assert.equal((await post(app, "/link", { source_id: plain, target_id: id, type: "related" })).status, 200, `${origin} admin link`);
+
+    await refused("/update", { id, content: "device rewrite" }, origin);
+    await refused("/update", { id, tags: ["plain"] }, origin);
+    await refused("/append", { id, addition: "device addition" }, origin);
+    await refused("/status", { id, status: "deprecated" }, origin);
+    await refused("/undo", { id }, origin);
+    await refused("/link", { source_id: id, target_id: plain, type: "owns" }, origin);
+    await refused("/link", { source_id: plain, target_id: id, type: "owns" }, origin);
+    await refused("/unlink", { source_id: plain, target_id: id, type: "related" }, origin);
+    await refused("/unlink", { source_id: id, target_id: plain, type: "related" }, origin);
+    await refused("/forget", { id }, origin);
+
+    const entry = (await app.call(`/entry?id=${id}`)).json.entry;
+    assert.equal(entry.content, `admin edited ${origin} note`, `${origin} content unchanged`);
+    assert.equal(entry.status, "active", `${origin} status unchanged`);
+    assert.equal(entry.deleted_at, null, `${origin} not deleted`);
+    assert.equal((await app.call(`/links?id=${id}`)).json.links.length, 1, `${origin} link unchanged`);
+
+    // Trash as admin, then verify device cannot /restore it, while admin can.
+    assert.equal((await post(app, "/forget", { id })).status, 200, `${origin} admin forget`);
+    await refused("/restore", { id }, origin);
+    assert.equal((await app.call(`/entry?id=${id}&deleted=1`)).json.entry.deleted_at !== null, true, `${origin} still in trash`);
+    assert.equal((await post(app, "/restore", { id })).status, 200, `${origin} admin restore`);
+  }
+
+  // Browser login retains full write access to admin-origin memories.
+  const jwt = app.browserJwt("me@example.com");
+  const prof = (await post(app, "/capture", { content: "browser editable profile", origin: "profile" })).json.id;
+  assert.equal((await raw(app, "/update", { method: "POST", jwt, headers: UI_HEADERS, body: { id: prof, content: "browser updated profile" } })).status, 200);
+  assert.equal((await raw(app, "/forget", { method: "POST", jwt, headers: UI_HEADERS, body: { id: prof } })).status, 200);
+
+  // A hidden private-subject memory with an admin origin still returns 404 (canSee runs before adminHeld).
+  const dev = (await post(app, "/devices", { label: "restricted" })).json;
+  assert.equal((await post(app, "/devices/private", { id: dev.device.id, allow_private: false })).status, 200);
+  const subjectId = await addSubject(app, { slug: "secret-vault", name: "Secret Vault", kind: "topic", scope: "private" });
+  const hiddenImport = (await post(app, "/capture", { content: "private imported note", origin: "import" })).json.id;
+  assert.equal((await post(app, "/link", { source_id: hiddenImport, target_id: subjectId, type: "about" })).status, 200);
+  const hiddenRes = await post(app, "/update", { id: hiddenImport, content: "probe" }, { token: dev.token });
+  assert.equal(hiddenRes.status, 404, "hidden admin-origin memory stays 404, not 403");
 });
 
 test("a device capture with the name of a protected capture memory is stored as a new memory, the protected one is not touched", async () => {

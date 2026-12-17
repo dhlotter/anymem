@@ -60,7 +60,7 @@ export function quoted(claim, content) {
 const validConfirm = (a) => a && (a.verdict === "both_true" || a.verdict === "new_wins") && typeof a.old_claim === "string" && typeof a.new_claim === "string";
 
 /**
- * @typedef {{action: "none"} | {action: "replace", oldId: string} | {action: "keep_both", id: string, reason: "pinned" | "canonical" | "too_long" | "unsure"}} Decision
+ * @typedef {{action: "none"} | {action: "replace", oldId: string} | {action: "keep_both", id: string, reason: "pinned" | "canonical" | "admin_only" | "too_long" | "unsure"}} Decision
  */
 
 /**
@@ -82,6 +82,7 @@ export async function judgeConflict(env, content, neighbours, counters) {
   const old = candidates[found.match - 1];
   if (old.canonical) return { action: "keep_both", id: old.id, reason: "canonical" };
   if (old.pinned) return { action: "keep_both", id: old.id, reason: "pinned" };
+  if (old.adminOnly) return { action: "keep_both", id: old.id, reason: "admin_only" };
   if (old.content.length > MAX_OLD_CHARS) return { action: "keep_both", id: old.id, reason: "too_long" };
 
   const ask = (newFirst) => askJson(env, { task: "contradiction-confirm", system: SYSTEM, prompt: CONFIRM_PROMPT(newFirst, content, old.content), schema: CONFIRM_SCHEMA, maxTokens: 400 });

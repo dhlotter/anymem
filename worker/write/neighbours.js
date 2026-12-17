@@ -21,6 +21,7 @@ export const MAX_RECENT = 20;
  * @property {string} content
  * @property {boolean} pinned
  * @property {boolean} canonical
+ * @property {string} origin
  */
 
 const cosine = (a, b) => a.reduce((sum, x, i) => sum + x * b[i], 0);
@@ -41,7 +42,7 @@ export async function findNeighbours(env, parsed, now, limit = 10, project) {
   const scope = scoped ? " AND project IN (SELECT value FROM json_each(?))" : "";
   const scopeArgs = scoped ? [JSON.stringify(scoped)] : [];
   const { results: recent } = await env.DB.prepare(
-    `SELECT id, name, description, body, content, pinned, status, project FROM memories WHERE ${LIVE} AND updated_at >= ?${scope} ORDER BY updated_at DESC, id DESC LIMIT ?`,
+    `SELECT id, name, description, body, content, pinned, status, project, origin FROM memories WHERE ${LIVE} AND updated_at >= ?${scope} ORDER BY updated_at DESC, id DESC LIMIT ?`,
   ).bind(now() - RECENT_MS, ...scopeArgs, MAX_RECENT).all();
 
   const [vector, ...recentVectors] = await embedTexts(env.AI, [firstChunk(parsed), ...recent.map(firstChunk)]);
@@ -56,12 +57,12 @@ export async function findNeighbours(env, parsed, now, limit = 10, project) {
   const rows = new Map(recent.map((r) => [r.id, r]));
   const missing = [...fromIndex.keys()].filter((id) => !rows.has(id));
   if (missing.length) {
-    const { results } = await env.DB.prepare(`SELECT id, name, content, pinned, status, project FROM memories WHERE id IN (SELECT value FROM json_each(?)) AND ${LIVE}${scope}`).bind(JSON.stringify(missing), ...scopeArgs).all();
+    const { results } = await env.DB.prepare(`SELECT id, name, content, pinned, status, project, origin FROM memories WHERE id IN (SELECT value FROM json_each(?)) AND ${LIVE}${scope}`).bind(JSON.stringify(missing), ...scopeArgs).all();
     for (const r of results) rows.set(r.id, r);
   }
   for (const [id, score] of fromIndex) if (rows.has(id) && !(best.get(id) >= score)) best.set(id, score);
   return [...rows.values()]
-    .map((r) => ({ id: r.id, similarity: best.get(r.id), name: r.name, content: r.content, pinned: r.pinned === 1, canonical: r.status === "canonical" }))
+    .map((r) => ({ id: r.id, similarity: best.get(r.id), name: r.name, content: r.content, pinned: r.pinned === 1, canonical: r.status === "canonical", origin: r.origin }))
     .sort((a, b) => b.similarity - a.similarity)
     .slice(0, limit);
 }
