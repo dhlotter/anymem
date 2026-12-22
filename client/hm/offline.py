@@ -27,12 +27,24 @@ def path():
     return config.cache_dir() / "failed.jsonl"
 
 
+def worker_url() -> str:
+    """The Worker a save is for right now, or "" when there is no usable address. Never raises."""
+    try:
+        url = config.load().url
+        return url if url and not config.url_problem(url) else ""
+    except Exception:
+        return ""
+
+
 def record_failure(kind: str, reason: str, payload: dict | None = None) -> None:
     """Append one failure. Never raises: recording a failure must not itself break a hook."""
     try:
         p = path()
         cache_file.private_dir(p.parent)
         rec = {"ts": int(time.time()), "kind": kind, "reason": str(reason)[:300], "payload": payload or {}}
+        url = worker_url()
+        if url:
+            rec["url"] = url  # resave only sends a save back to the Worker it was meant for
         line = json.dumps(rec, ensure_ascii=False) + "\n"
         with cache_file.locked(p):
             with cache_file.open_append(p) as f:
