@@ -102,6 +102,8 @@ check("a record from an earlier release, with no address, is still sent", rc == 
 os.environ["ANYMEM_URL"] = "https://one.example"
 
 check("an address that cannot be read matches nothing", not offline.same_worker("https://one.example", "https://[bad"))
+for other in ("https://one.example/?to=b", "https://one.example/#b", "https://one.example/B"):
+    check("%s is another address" % other, not offline.same_worker("https://one.example", other))
 # the settings change while the resave runs: every save still goes to the Worker that was checked
 offline.clear()
 for n in ("s1", "s2"):
@@ -122,19 +124,23 @@ os.environ["ANYMEM_URL"] = "https://one.example"
 
 
 # a refused login can change the configured address before the failure is recorded: the error names the one that was used
-def refused_login(*a, **k):
-    os.environ["ANYMEM_URL"] = "https://two.example"
-    raise api.ApiError(401, "bad token")
+real_bytes = api.request_bytes
+for error in (api.ApiError(401, "bad token"), api.NetworkError("timed out")):
+    used = []
 
+    def failing(method, path, body=None, timeout=30, settings=None):
+        used.append(settings.url)
+        os.environ["ANYMEM_URL"] = "https://two.example"
+        raise error
 
-real_bytes, api.request_bytes = api.request_bytes, refused_login
-try:
-    real_request("POST", "/capture", {"content": "x"})
-    check("the refused login raises", False)
-except api.ApiError as e:
-    check("a failed request names the Worker it was sent to", e.url == "https://one.example")
+    api.request_bytes = failing
+    try:
+        real_request("POST", "/capture", {"content": "x"})
+    except type(error) as e:
+        used.append(e.url)
+    check("a failed request names the Worker it was sent to (%s)" % type(error).__name__, used == ["https://one.example"] * 2)
+    os.environ["ANYMEM_URL"] = "https://one.example"
 api.request_bytes = real_bytes
-os.environ["ANYMEM_URL"] = "https://one.example"
 
 
 def answer(status):
@@ -171,6 +177,10 @@ api.request, calls = answer(429)
 three("slow")
 rc, out, err = run()
 check("a 429 stops the resave: one attempt, and the rest stay for the next run", rc == 1 and len(calls) == 1 and [f["payload"]["name"] for f in offline.failures()] == ["slow1", "slow2", "slow3"] and "limiting" in err)
+api.request, calls = answer(401)
+three("login")
+rc, out, err = run()
+check("a refused token stops the resave and keeps every capture", rc == 1 and len(calls) == 1 and len(offline.failures()) == 3 and "refused the token" in err)
 api.request, calls = answer(500)
 three("flaky")
 rc, out, err = run()

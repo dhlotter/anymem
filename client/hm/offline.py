@@ -29,10 +29,10 @@ def path():
 
 
 def same_worker(a: str, b: str) -> bool:
-    """True when two addresses name the same Worker. The case of the host does not matter, the case of a path does."""
+    """True when two addresses name the same Worker. Only the case of the scheme and host may differ."""
     def parts(url):
         p = urlsplit(url)
-        return p.scheme.lower(), p.netloc.lower(), p.path.rstrip("/")
+        return p.scheme.lower(), p.netloc.lower(), p.path.rstrip("/"), p.query, p.fragment
     try:
         return parts(a) == parts(b)
     except ValueError:  # an address that cannot be read is no match, and the save is held

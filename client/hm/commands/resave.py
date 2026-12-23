@@ -57,6 +57,10 @@ def run(ns):
                 kept += todo[i + 1:]
                 print("the Worker is limiting writes, the rest wait for the next resave", file=sys.stderr)
                 break
+            if e.status == 401:  # every other save would go with the same refused token
+                kept += todo[i + 1:]
+                print("the Worker refused the token, the rest wait. Run resave again, and doctor if it is refused again", file=sys.stderr)
+                break
         except (api.NotConfigured, api.NetworkError) as e:
             kept.append(f)
             print("still failing: %s (%s)" % (f["payload"].get("name") or "a capture", e), file=sys.stderr)
