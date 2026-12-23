@@ -6,7 +6,7 @@ import { createStore } from "../memory/store.js";
 import { MAX_TAGS, parseMemory } from "../memory/parse.js";
 import { LIVE } from "../system.js";
 import { DROP_BUILT_TEXT_SQL } from "./clear.js";
-import { DROP_PRIVATE_EVIDENCE_SQL, hiddenWhere, mayBeRestricted, SHED_ON_SHARE_SQL } from "./private.js";
+import { DROP_PRIVATE_EVIDENCE_SQL, hiddenWhere, mayBeRestricted, SHED_MEMBERS_SQL, SHED_ON_SHARE_SQL } from "./private.js";
 
 export const KINDS = ["person", "pet", "asset", "product", "project", "area", "topic"];
 export const STATUSES = ["proposed", "active", "stale", "retired"];
@@ -279,6 +279,8 @@ export function createSubjectStore(db, now = Date.now) {
       const first = [];
       if (f.status === "active" && cur.status === "retired") first.push(db.prepare(`${DROP_PRIVATE_EVIDENCE_SQL} AND EXISTS (SELECT 1 FROM memories WHERE id = ? AND status = 'pending')`).bind(id, id));
       if (f.scope === "shared" && cur.scope === "private") first.push(db.prepare(SHED_ON_SHARE_SQL).bind(id, id));
+      // A subject that turns private hides its members in the same moment, so the system's links from them to shared subjects go with the scope.
+      if (f.scope === "private") first.push(db.prepare(SHED_MEMBERS_SQL).bind(id, id));
       // The card and the subject row are written in one batch, so a kind change can never leave the card and the row disagreeing.
       // The card write carries the revision that was read, so a clear (a forget, a move to private) between the read and this write is never undone.
       const writesCard = f.name !== undefined || f.brief !== undefined || revived || recard;

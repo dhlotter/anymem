@@ -593,3 +593,89 @@ test("a read that races a clear never returns the text the clear took away", asy
     assert.doesNotMatch(JSON.stringify(res.json), /12 kilos/);
   }
 });
+
+test("a read during which the card turns hidden is refused", async () => {
+  for (const path of ["/entry?id=", "/history?id=", "/subject?id="]) {
+    const { app, card, ids } = await builtCard();
+    const closed = await device(app, { allowPrivate: false });
+    const secret = await addSubject(app, { slug: "secret", scope: "private" });
+    const { prepare } = app.env.DB;
+    let asked = 0;
+    // The first question is answered yes, and the memory joins the private subject before the second one.
+    app.env.DB.prepare = (sql) => {
+      const made = prepare.call(app.env.DB, sql);
+      if (!sql.startsWith("SELECT j.value AS id FROM json_each(?) j WHERE NOT")) return made;
+      return {
+        bind: (...args) => ({
+          all: async () => {
+            if (++asked === 2) await prepare.call(app.env.DB, "INSERT INTO links (source_id, target_id, link_type, created_at, made_by) VALUES (?, ?, 'about', 1, 'system')").bind(ids[0], secret).run();
+            return made.bind(...args).all();
+          },
+        }),
+      };
+    };
+    assert.equal((await app.call(path + card, { token: closed.token })).status, 404, path);
+  }
+});
+
+test("the link from a brief to a memory it cites cannot be removed on its own", async () => {
+  const { app, card, ids } = await builtCard();
+  const res = await post(app, "/unlink", { source_id: card, target_id: ids[0], type: " Derived_From " });
+  assert.equal(res.status, 400);
+  assert.equal(res.json.code, "brief_citation");
+  await post(app, "/forget", { id: ids[0] });
+  assert.doesNotMatch((await row(app, card)).body, /12 kilos/);
+});
+
+test("a clear drops the cached capsule that holds the card", async () => {
+  const { app, card, ids } = await builtCard();
+  await app.env.DB.prepare("UPDATE memories SET status = 'canonical', pinned = 1 WHERE id = ?").bind(card).run();
+  for (const tag of ["capsule:core", "capsule-slot:identity"]) await app.env.DB.prepare("INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)").bind(card, tag).run();
+  const capsule = async () => JSON.stringify((await app.call("/prompt-capsules/core")).json);
+  assert.match(await capsule(), /12 kilos/);
+  assert.equal((await post(app, "/forget", { id: ids[0] })).status, 200);
+  assert.doesNotMatch(await capsule(), /12 kilos/);
+});
+
+test("a link to a trashed private subject is refused and clears nothing", async () => {
+  const { app, card, ids } = await builtCard();
+  const secret = await addSubject(app, { slug: "secret", scope: "private" });
+  await app.env.DB.prepare("UPDATE memories SET deleted_at = ? WHERE id = ?").bind(app.clock.t, secret).run();
+  assert.equal((await post(app, "/link", { source_id: ids[0], target_id: secret, type: "about" })).status, 404);
+  assert.match((await row(app, card)).body, /12 kilos/);
+});
+
+test("a subject turns private together with its members, and a clear that failed is finished by sending the request again", async () => {
+  const app = await createApp({ env: ON });
+  const closed = await device(app, { allowPrivate: false });
+  const diary = await addSubject(app, { slug: "diary" });
+  const card = await addSubject(app, { slug: "pip", kind: "pet", name: "Pip" });
+  const id = await seed(app, { name: "weight", text: "Pip weighs 12 kilos." });
+  await about(app, id, diary);
+  await app.env.DB.prepare("INSERT INTO links (source_id, target_id, link_type, created_at, made_by) VALUES (?, ?, 'about', 1, 'system')").bind(id, card).run();
+  copyingModel(app);
+  await build(app);
+  assert.match((await row(app, card)).body, /12 kilos/);
+  // Everything after the write of the scope fails.
+  const { prepare } = app.env.DB;
+  app.env.DB.prepare = (sql) => {
+    if (sql.startsWith("SELECT source_id FROM links WHERE target_id = ?")) throw new Error("D1 is away");
+    return prepare.call(app.env.DB, sql);
+  };
+  assert.equal((await post(app, "/subject/update", { slug: "diary", scope: "private" })).status, 500);
+  app.env.DB.prepare = prepare;
+  assert.equal(await status(app, id, closed), 404);
+  assert.equal(await status(app, card, closed), 404);
+  assert.equal((await post(app, "/subject/update", { slug: "diary", scope: "private" })).status, 200);
+  assert.doesNotMatch((await row(app, card)).body, /12 kilos/);
+  assert.equal(await status(app, card, closed), 200);
+});
+
+test("an undo that makes a memory deprecated again clears the brief that cites it", async () => {
+  const { app, card, ids } = await builtCard();
+  await post(app, "/status", { id: ids[0], status: "deprecated" });
+  await post(app, "/status", { id: ids[0], status: "active" });
+  assert.match((await row(app, card)).body, /12 kilos/);
+  assert.equal((await post(app, "/undo", { id: ids[0] })).json.entry.status, "deprecated");
+  assert.doesNotMatch((await row(app, card)).body, /12 kilos/);
+});

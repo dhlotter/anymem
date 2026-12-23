@@ -66,6 +66,12 @@ export async function getCapsule(db, now) {
   return { ...built, etag };
 }
 
+/** The statements that drop the cache and stop a rebuild that is running from storing what it read. */
+export const dropCapsule = (db) => [
+  db.prepare("DELETE FROM capsule_cache WHERE id = 1"),
+  db.prepare("INSERT INTO meta (key, value) VALUES (?, '1') ON CONFLICT (key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)").bind(GENERATION_KEY),
+];
+
 /**
  * Called after a write. Drops the cache when one of the written memories carries capsule:core now, or is in the cached
  * capsule (so removing the tag, forgetting or changing the status also counts). With no cache row a rebuild may be running,
@@ -85,10 +91,7 @@ export async function onChange(db, ids) {
     .bind(list, list)
     .first();
   if (!hit && (await db.prepare("SELECT 1 AS n FROM capsule_cache WHERE id = 1").first())) return false;
-  await db.batch([
-    db.prepare("DELETE FROM capsule_cache WHERE id = 1"),
-    db.prepare("INSERT INTO meta (key, value) VALUES (?, '1') ON CONFLICT (key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)").bind(GENERATION_KEY),
-  ]);
+  await db.batch(dropCapsule(db));
   return true;
 }
 

@@ -166,8 +166,8 @@ const byId = (method) =>
     if (method === "softDelete") await clearCiting(env, { ids: [id], now, ctx: c.ctx, why: "member.gone", strict: true });
     const entry = await createStore(env.DB, now)[method](id);
     indexLater(c, id);
-    // An undo that closes a memory cannot be known before it runs, so it clears after. A failure is an error for the person, and the nightly step is the backup.
-    if (method !== "softDelete" && (entry.deleted_at !== null || entry.valid_until !== null)) await clearCiting(env, { ids: [id], now, ctx: c.ctx, after: true, why: "member.gone", strict: true });
+    // An undo that closes or deprecates a memory cannot be known before it runs, so it clears after. A failure is an error for the person, and the nightly step is the backup.
+    if (method !== "softDelete" && (entry.deleted_at !== null || entry.valid_until !== null || entry.status === "deprecated")) await clearCiting(env, { ids: [id], now, ctx: c.ctx, after: true, why: "member.gone", strict: true });
     return json({ ok: true, entry });
   };
 
@@ -219,6 +219,10 @@ export async function unlink(c) {
   memoryIds.push(source, target);
   await guardDevice(c, source);
   await guardDevice(c, target);
+  // The citations of a brief are how a later forget or a private link finds the text to clear, so they only go together with the brief.
+  if (String(body.type).trim().toLowerCase() === "derived_from" && (await env.DB.prepare("SELECT 1 AS n FROM subjects WHERE id = ?").bind(source).first())) {
+    throw badRequest("A brief keeps the links to the memories it cites. Save your own brief and they go with the old one.", "brief_citation");
+  }
   const { removed } = await createStore(env.DB, now).unlink(source, target, body.type, { userOnly: actor.kind === "device" });
   return json({ ok: true, removed });
 }
