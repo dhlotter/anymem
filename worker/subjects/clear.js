@@ -53,7 +53,7 @@ export function auditRow(now, { route, ok, how, ids, started }) {
 }
 
 /**
- * Blank one card in one batch. An edit that lands while it runs makes it fail with lost_race and is not blanked unread: a strict caller then fails its request, and the nightly step looks again.
+ * Blank one card in one batch. The card must be as it was read, so an edit that landed since is never blanked unread.
  * @returns {Promise<void>}
  */
 async function blank(env, { now, store }, card, why, ids) {
@@ -64,6 +64,7 @@ async function blank(env, { now, store }, card, why, ids) {
   await store.update({
     id: card.id,
     content,
+    ifUpdatedAt: card.updated_at,
     reason: "brief",
     quiet: true,
     extra: [
@@ -90,12 +91,19 @@ async function blank(env, { now, store }, card, why, ids) {
   });
 }
 
+/** The card as it is now, or null when it cites nothing any more (a person saved their own brief, so there is no built text to clear). */
+const reread = (env, id) =>
+  env.DB
+    .prepare(`SELECT s.id, s.slug, c.description, c.content, c.updated_at, ${QUESTION_VECTORS("s.id")} AS qvec FROM subjects s JOIN memories c ON c.id = s.id WHERE s.id = ? AND EXISTS (SELECT 1 FROM links WHERE source_id = s.id AND link_type = 'derived_from')`)
+    .bind(id)
+    .first();
+
 /**
  * Blank these cards, then bring their search keys and vectors up to date. With ctx the indexing runs after the reply, without it
  * (the nightly step) it is waited for. A card that cannot be blanked is logged and the others still are. With strict the error is
  * thrown at the end (after the others were tried), for a request that must fail rather than leave text readable that should be gone.
  * @param {{DB: any}} env
- * @param {{id: string, slug: string, description: string, content: string, qvec?: string}[]} cards
+ * @param {{id: string, slug: string, description: string, content: string, updated_at: number, qvec?: string}[]} cards
  * @param {{now: () => number, ctx?: {waitUntil: (p: Promise<any>) => void}, why: string, ids?: string[], room?: () => boolean, strict?: boolean}} f room says whether there is budget for one more card
  * @returns {Promise<string[]>} the ids of the cards that were blanked
  */
@@ -103,10 +111,18 @@ async function clearCards(env, cards, { now, ctx, why, ids = [], room = () => tr
   const store = createStore(env.DB, now);
   const done = [];
   let failure = null;
-  for (const card of cards) {
+  for (let card of cards) {
     if (!room()) break;
     try {
-      await blank(env, { now, store }, card, why, ids);
+      try {
+        await blank(env, { now, store }, card, why, ids);
+      } catch (err) {
+        // An edit landed since the card was read. It is read again and cleared once more, unless the edit took the built text away.
+        if (err?.status !== 409) throw err;
+        card = await reread(env, card.id);
+        if (!card) continue;
+        await blank(env, { now, store }, card, why, ids);
+      }
       done.push(card.id);
       // The vectors of the questions are not in the key rows any more, so nothing else would ever delete them.
       const vectors = JSON.parse(card.qvec ?? "[]").filter((v) => typeof v === "string" && vectorIdFits(v));
@@ -129,7 +145,7 @@ async function clearCards(env, cards, { now, ctx, why, ids = [], room = () => tr
 const citingStatement = (db, ids, { sharedOnly, target }) =>
   db
     .prepare(
-      `SELECT DISTINCT s.id, s.slug, c.description, c.content, ${QUESTION_VECTORS("s.id")} AS qvec FROM links l JOIN subjects s ON s.id = l.source_id JOIN memories c ON c.id = s.id
+      `SELECT DISTINCT s.id, s.slug, c.description, c.content, c.updated_at, ${QUESTION_VECTORS("s.id")} AS qvec FROM links l JOIN subjects s ON s.id = l.source_id JOIN memories c ON c.id = s.id
        WHERE l.link_type = 'derived_from' AND l.target_id IN (SELECT value FROM json_each(?))${sharedOnly ? " AND s.scope <> 'private'" : ""}${target ? " AND EXISTS (SELECT 1 FROM subjects WHERE id = ? AND scope = 'private')" : ""} ORDER BY s.id`,
     )
     .bind(ids, ...(target ? [target] : []));
@@ -186,7 +202,7 @@ const GONE = (extra) => `EXISTS (SELECT 1 FROM links l LEFT JOIN memories m ON m
 export async function clearIneligible(env, { now, room, only, ctx, limit = MAX_CLEARS, strict = false }) {
   const { results } = await env.DB
     .prepare(
-      `SELECT s.id, s.slug, c.description, c.content, ${QUESTION_VECTORS("s.id")} AS qvec FROM subjects s JOIN memories c ON c.id = s.id
+      `SELECT s.id, s.slug, c.description, c.content, c.updated_at, ${QUESTION_VECTORS("s.id")} AS qvec FROM subjects s JOIN memories c ON c.id = s.id
        WHERE ${only ? "s.id = ? AND " : ""}(${GONE("1")} OR ${GONE("m.status = 'deprecated'")})
        ORDER BY s.id LIMIT ?`,
     )

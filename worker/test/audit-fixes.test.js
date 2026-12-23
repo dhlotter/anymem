@@ -70,28 +70,42 @@ test("a build that writes the same text again does not make the history forget w
   assert.equal(await historyHolds(app, card, /12 kilos/), false);
 });
 
-test("a clear that loses a race to an edit blanks nothing and refuses the forget, which works when it is sent again", async () => {
-  const { app, card, ids } = await builtCard();
+/** Runs edit once, after the clear has read the card and before it writes. */
+function duringClear(app, edit) {
   const { prepare, batch } = app.env.DB;
-  let armed = false, lost = 0;
+  const state = { ran: false };
+  let armed = false;
   app.env.DB.prepare = (sql) => {
-    if (/DELETE FROM memory_keys WHERE memory_id = \? AND key_type = 'question'/.test(sql) && !lost) armed = true;
+    if (/DELETE FROM memory_keys WHERE memory_id = \? AND key_type = 'question'/.test(sql) && !state.ran) armed = true;
     return prepare.call(app.env.DB, sql);
   };
   app.env.DB.batch = async (list) => {
     if (armed && list.length > 5) {
       armed = false;
-      lost++;
-      throw new Error("NOT NULL constraint failed: memories.updated_at");
+      state.ran = true;
+      await edit();
     }
     return batch.call(app.env.DB, list);
   };
-  assert.equal((await post(app, "/forget", { id: ids[0] })).json.code, "lost_race");
-  assert.equal(lost, 1);
-  assert.match((await row(app, card)).body, /12 kilos/);
-  assert.equal((await row(app, ids[0])).deleted_at, null);
+  return state;
+}
+
+test("a clear that loses a race to an edit of the built text is done again at once", async () => {
+  const { app, card, ids } = await builtCard();
+  const race = duringClear(app, () => storeOf(app).append(card, "One more line."));
   assert.equal((await post(app, "/forget", { id: ids[0] })).status, 200);
+  assert.equal(race.ran, true);
   assert.doesNotMatch((await row(app, card)).body, /12 kilos/);
+  assert.equal(await historyHolds(app, card, /12 kilos/), false);
+});
+
+test("a clear that loses a race to a brief saved by hand leaves that brief alone", async () => {
+  const { app, card, ids } = await builtCard();
+  const race = duringClear(app, async () => assert.equal((await post(app, "/subject/update", { slug: "pip", brief: "My own words about Pip." })).status, 200));
+  assert.equal((await post(app, "/forget", { id: ids[0] })).status, 200);
+  assert.equal(race.ran, true);
+  assert.match((await row(app, card)).body, /My own words/);
+  assert.equal(await historyHolds(app, card, /12 kilos/), false);
 });
 
 test("a write that read the card before a rebuild is refused, so it cannot bring the old text back", async () => {
