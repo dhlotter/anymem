@@ -102,7 +102,7 @@ check("a record from an earlier release, with no address, is still sent", rc == 
 os.environ["ANYMEM_URL"] = "https://one.example"
 
 check("an address that cannot be read matches nothing", not offline.same_worker("https://one.example", "https://[bad"))
-for other in ("https://one.example/?to=b", "https://one.example/#b", "https://one.example/B"):
+for other in ("https://one.example/?to=b", "https://one.example/#b", "https://one.example?", "https://one.example#", "https://one.example/B"):
     check("%s is another address" % other, not offline.same_worker("https://one.example", other))
 # the settings change while the resave runs: every save still goes to the Worker that was checked
 offline.clear()
@@ -180,7 +180,23 @@ check("a 429 stops the resave: one attempt, and the rest stay for the next run",
 api.request, calls = answer(401)
 three("login")
 rc, out, err = run()
-check("a refused token stops the resave and keeps every capture", rc == 1 and len(calls) == 1 and len(offline.failures()) == 3 and "refused the token" in err)
+check("a refused token stops the resave and keeps every capture", rc == 1 and len(calls) == 1 and len(offline.failures()) == 3 and "login was refused" in err)
+seen = []
+
+
+def access(method, path, body=None, timeout=30, settings=None):
+    seen.append(body)
+    raise api.ApiError(403, "forbidden", None)
+
+
+api.request = access
+three("access")
+rc, out, err = run()
+check("a 403 from Cloudflare Access stops the resave too", rc == 1 and len(seen) == 1 and len(offline.failures()) == 3)
+api.request, calls = answer(403)
+three("one")
+run()
+check("a 403 the Worker gave for one capture does not stop the others", len(calls) == 3 and len(offline.failures()) == 3)
 api.request, calls = answer(500)
 three("flaky")
 rc, out, err = run()

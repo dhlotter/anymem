@@ -57,9 +57,9 @@ def run(ns):
                 kept += todo[i + 1:]
                 print("the Worker is limiting writes, the rest wait for the next resave", file=sys.stderr)
                 break
-            if e.status == 401:  # every other save would go with the same refused token
+            if e.status == 401 or (e.status == 403 and not worker_said):  # the login was refused (a 403 is Cloudflare Access), and every other save would go with the same one
                 kept += todo[i + 1:]
-                print("the Worker refused the token, the rest wait. Run resave again, and doctor if it is refused again", file=sys.stderr)
+                print("the login was refused, the rest wait. Run resave again, and doctor if it is refused again", file=sys.stderr)
                 break
         except (api.NotConfigured, api.NetworkError) as e:
             kept.append(f)

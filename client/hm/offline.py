@@ -14,10 +14,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from . import cache_file, config
 
@@ -29,14 +29,10 @@ def path():
 
 
 def same_worker(a: str, b: str) -> bool:
-    """True when two addresses name the same Worker. Only the case of the scheme and host may differ."""
-    def parts(url):
-        p = urlsplit(url)
-        return p.scheme.lower(), p.netloc.lower(), p.path.rstrip("/"), p.query, p.fragment
-    try:
-        return parts(a) == parts(b)
-    except ValueError:  # an address that cannot be read is no match, and the save is held
-        return False
+    """True when two addresses, as config.load gives them, are the same text apart from the case of the scheme and host."""
+    def plain(url):
+        return re.sub(r"^[^/]*//[^/?#]*", lambda m: m.group().lower(), url)
+    return plain(a) == plain(b)
 
 
 def record_failure(kind: str, reason: str, payload: dict | None = None, url: str = "") -> None:
