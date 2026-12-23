@@ -214,9 +214,9 @@ test("routes need auth", async () => {
   }
 });
 
-test("the Worker version is 2.4.0 and matches package.json and all plugin manifests", () => {
+test("the Worker version is 2.5.0 and matches package.json and all plugin manifests", () => {
   const read = (rel) => JSON.parse(readFileSync(new URL(rel, import.meta.url), "utf8"));
-  assert.equal(VERSION, "2.4.0");
+  assert.equal(VERSION, "2.5.0");
   assert.equal(read("../package.json").version, VERSION);
   assert.equal(read("../../.claude-plugin/plugin.json").version, VERSION);
   assert.equal(read("../../.codex-plugin/plugin.json").version, VERSION);

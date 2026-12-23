@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.5.0] 2026-12-23
+
 **Fix:** `resave.py` sends a failed capture only to the Worker it was meant for. Before, it went to whichever Worker was configured when the retry ran. Captures kept by an earlier release have no address recorded and are sent as before.
 
 Subjects are made in session. You and your agent decide what is a subject, and the Worker links what comes after. Design: [docs/subjects-in-session-design.md](docs/subjects-in-session-design.md).
