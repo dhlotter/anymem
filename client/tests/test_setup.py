@@ -692,6 +692,7 @@ _port_b = _srv_b.server_address[1]
 
 class _ServerA(BaseHTTPRequestHandler):
     def _redirect(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))  # an unread body resets the connection
         self.send_response(302)
         self.send_header("Location", "http://127.0.0.1:%d/stolen" % _port_b)
         self.end_headers()

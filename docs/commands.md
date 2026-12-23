@@ -142,7 +142,7 @@ A copy on this machine, outside Cloudflare. See [backups and restore](backups.md
 resave.py [--dry-run]
 ```
 
-Retries automatic captures that failed to save while the Worker was unreachable. `doctor.py` lists them. A capture a screen refuses is dropped and the rest stay until they save.
+Retries automatic captures that failed to save while the Worker was unreachable. `doctor.py` lists them. A capture a screen refuses is dropped and the rest stay until they save. A capture meant for a different Worker than the one configured now is held, not sent.
 
 ### devices.py
 

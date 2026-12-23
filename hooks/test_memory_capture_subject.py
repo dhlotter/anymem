@@ -119,7 +119,7 @@ cap._api = fail(hm_api.NetworkError("timed out"))
 hm_offline.clear()
 cap.store(cap.screen({**PIP, "subject": HINT})[0])
 resent = {}
-hm_api.request = lambda method, path, body=None, timeout=30: resent.update(body=body) or {"ok": True}
+hm_api.request = lambda method, path, body=None, timeout=30, settings=None: resent.update(body=body) or {"ok": True}
 
 
 class NS:
@@ -135,6 +135,12 @@ resent.clear()
 hm_resave.run(NS())
 check("resave drops a damaged hint and still saves the memory", "subject" not in resent.get("body", {}) and resent.get("body", {}).get("content"))
 hm_offline.clear()
+for moved in (hm_api.NetworkError("timed out"), hm_api.ApiError(503, "unavailable")):
+    moved.url = "https://sent-to.example"
+    cap._api = fail(moved)
+    cap.store(cap.screen({**PIP})[0])
+    check(f"a failed save records the Worker it was sent to ({type(moved).__name__})", hm_offline.failures()[0].get("url") == "https://sent-to.example")
+    hm_offline.clear()
 
 # a Worker side extraction returns the hint on the proposal and it goes through the same screen
 cap.extract_worker = lambda transcript, known_text=None: [{**PIP, "subject": HINT}]

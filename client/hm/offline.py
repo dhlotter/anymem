@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import time
 from pathlib import Path
@@ -27,12 +28,21 @@ def path():
     return config.cache_dir() / "failed.jsonl"
 
 
-def record_failure(kind: str, reason: str, payload: dict | None = None) -> None:
-    """Append one failure. Never raises: recording a failure must not itself break a hook."""
+def same_worker(a: str, b: str) -> bool:
+    """True when two addresses, as config.load gives them, are the same text apart from the case of the scheme and host."""
+    def plain(url):
+        return re.sub(r"^[^/]*//[^/?#]*", lambda m: m.group().lower(), url)
+    return plain(a) == plain(b)
+
+
+def record_failure(kind: str, reason: str, payload: dict | None = None, url: str = "") -> None:
+    """Append one failure. `url` is the Worker the save was sent to. Never raises: recording a failure must not itself break a hook."""
     try:
         p = path()
         cache_file.private_dir(p.parent)
         rec = {"ts": int(time.time()), "kind": kind, "reason": str(reason)[:300], "payload": payload or {}}
+        if url:
+            rec["url"] = url  # resave only sends a save back to the Worker it was meant for
         line = json.dumps(rec, ensure_ascii=False) + "\n"
         with cache_file.locked(p):
             with cache_file.open_append(p) as f:

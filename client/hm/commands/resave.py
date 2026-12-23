@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sys
 
-from hm import api, offline
+from hm import api, config, offline
 
 COMMAND = "resave"
 ORIGIN_PREFIXES = ("captured-by:", "session:")
@@ -22,6 +22,12 @@ def run(ns):
     if not todo:
         print("nothing to resave" + (f" ({len(other)} other failure(s) are listed by doctor)" if other else ""))
         return 0
+    settings = config.load()  # read once, so the address that is checked here is the one every save goes to
+    # A record with no address (from an earlier release, or made while nothing was configured) is sent to the current Worker.
+    held = [f for f in todo if f.get("url") and not offline.same_worker(f["url"], settings.url)]
+    for f in held:
+        print("held: %s (saved for %s, not the Worker configured now)" % (f["payload"].get("name") or "a capture", f["url"]), file=sys.stderr)
+    todo = [f for f in todo if f not in held]
     if ns.dry_run:
         for f in todo:
             print("would resave %s" % (f["payload"].get("name") or "a capture"))
@@ -38,7 +44,7 @@ def run(ns):
         if isinstance(hint, dict) and isinstance(hint.get("name"), str) and isinstance(hint.get("kind"), str):
             body["subject"] = {"name": hint["name"], "kind": hint["kind"]}  # the Worker checks it again
         try:
-            api.request("POST", "/capture", body, timeout=60)
+            api.request("POST", "/capture", body, timeout=60, settings=settings)
             saved += 1
         except api.ApiError as e:
             worker_said = isinstance(e.body, dict) and ("code" in e.body or "reason" in e.body)  # a 400 or 413 from something in front of the Worker says nothing about the memory
@@ -51,9 +57,14 @@ def run(ns):
                 kept += todo[i + 1:]
                 print("the Worker is limiting writes, the rest wait for the next resave", file=sys.stderr)
                 break
+            if e.status == 401 or (e.status == 403 and not worker_said):  # the login was refused (a 403 is Cloudflare Access), and every other save would go with the same one
+                kept += todo[i + 1:]
+                print("the login was refused, the rest wait. Run resave again, and doctor if it is refused again", file=sys.stderr)
+                break
         except (api.NotConfigured, api.NetworkError) as e:
             kept.append(f)
             print("still failing: %s (%s)" % (f["payload"].get("name") or "a capture", e), file=sys.stderr)
     offline.discard([f for f in todo if f not in kept])  # only what was handled, so a failure recorded meanwhile stays
-    print("resaved %d, %d still waiting" % (saved, len(kept)))
-    return 1 if kept else 0
+    waiting = len(kept) + len(held)
+    print("resaved %d, %d still waiting" % (saved, waiting))
+    return 1 if waiting else 0
