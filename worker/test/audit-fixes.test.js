@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SMALL_MODEL } from "../ai.js";
+import { dropCapsule, onChange } from "../capsule.js";
 import { briefsStep } from "../cron/briefs.js";
 import { countedEnv, createBudget } from "../cron/budget.js";
 import { indexMemories } from "../search/indexer.js";
@@ -728,4 +729,43 @@ test("a citation that a build adds while an unlink runs is not removed", async (
   await post(app, "/unlink", { source_id: card, target_id: ids[0], type: "derived_from" });
   assert.equal(added, true);
   assert.ok((await cited()).some((l) => l.target_id === ids[0]));
+});
+
+test("a citation is kept when its card becomes a subject while an unlink runs", async () => {
+  const { app, card, ids } = await builtCard();
+  const db = app.env.DB;
+  await db.prepare("UPDATE links SET made_by = 'system' WHERE source_id = ? AND link_type = 'derived_from'").bind(card).run();
+  const subject = await db.prepare("SELECT * FROM subjects WHERE id = ?").bind(card).first();
+  await db.prepare("DELETE FROM subjects WHERE id = ?").bind(card).run();
+  const { batch } = db;
+  let ran = false;
+  // An import registers the subject between the read of the link and the write that removes it.
+  db.batch = async (list) => {
+    if (!ran) {
+      ran = true;
+      const cols = Object.keys(subject);
+      await db.prepare(`INSERT INTO subjects (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).bind(...Object.values(subject)).run();
+    }
+    return batch.call(db, list);
+  };
+  assert.deepEqual(await storeOf(app).unlink(card, ids[0], "derived_from"), { removed: false });
+  db.batch = batch;
+  assert.equal(ran, true);
+  assert.equal((await rows(app, "SELECT 1 FROM links WHERE source_id = ? AND target_id = ? AND link_type = 'derived_from'", card, ids[0])).length, 1);
+  assert.equal((await rows(app, "SELECT 1 FROM link_rejections WHERE source_id = ? AND target_id = ?", card, ids[0])).length, 0);
+});
+
+test("the cached capsule is found by an id that JSON writes with an escape", async () => {
+  const app = await createApp({ env: ON });
+  const id = 'card "1"';
+  const fill = () => app.env.DB.prepare("INSERT OR REPLACE INTO capsule_cache (id, body, etag, built_at) VALUES (1, ?, 'x', 1)").bind(JSON.stringify({ sections: [{ slot: "identity", content: "old", source_id: id }], chars: 3 })).run();
+  const cached = async () => (await rows(app, "SELECT 1 FROM capsule_cache")).length;
+  await fill();
+  await app.env.DB.batch(dropCapsule(app.env.DB, "another"));
+  assert.equal(await cached(), 1);
+  await app.env.DB.batch(dropCapsule(app.env.DB, id));
+  assert.equal(await cached(), 0);
+  await fill();
+  await onChange(app.env.DB, [id]);
+  assert.equal(await cached(), 0);
 });

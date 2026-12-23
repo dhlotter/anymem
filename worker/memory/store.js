@@ -422,16 +422,17 @@ export function createStore(db, now = Date.now) {
       if (typeof type !== "string" || !LINK_TYPE.test(type.trim().toLowerCase())) throw badRequest("type must be a short lowercase word such as about_person.");
       const t = type.trim().toLowerCase();
       const where = "source_id = ? AND target_id = ? AND link_type = ?";
-      // The citations of a brief are how a later forget or a private link finds the text to clear, so they only go together with the brief. One that
-      // a build adds after this read is not deleted either: with no row here nothing is, and with one the request is refused.
-      const row = await db.prepare(`SELECT made_by, link_type = 'derived_from' AND EXISTS (SELECT 1 FROM subjects WHERE id = source_id) AS cites FROM links WHERE ${where}`).bind(sourceId, targetId, t).first();
+      // The citations of a brief are how a later forget or a private link finds the text to clear, so they only go together with the brief.
+      // The two writes ask it again, because an import can make the card a subject after this read.
+      const cites = "(link_type = 'derived_from' AND EXISTS (SELECT 1 FROM subjects WHERE id = source_id))";
+      const row = await db.prepare(`SELECT made_by, ${cites} AS cites FROM links WHERE ${where}`).bind(sourceId, targetId, t).first();
       if (!row) return { removed: false };
       if (row.made_by === "system" && userOnly) throw forbidden("Only the admin token or a browser login can remove a link the system made.", "admin_only");
       if (row.cites) throw badRequest("A brief keeps the links to the memories it cites. Save your own brief and they go with the old one.", "brief_citation");
       // The rejection is written first, from the row that the second statement then deletes.
       const [, del] = await db.batch([
-        db.prepare(`INSERT OR IGNORE INTO link_rejections (source_id, target_id, link_type, created_at) SELECT source_id, target_id, link_type, ? FROM links WHERE ${where} AND made_by = 'system'`).bind(now(), sourceId, targetId, t),
-        db.prepare(`DELETE FROM links WHERE ${where}`).bind(sourceId, targetId, t),
+        db.prepare(`INSERT OR IGNORE INTO link_rejections (source_id, target_id, link_type, created_at) SELECT source_id, target_id, link_type, ? FROM links WHERE ${where} AND made_by = 'system' AND NOT ${cites}`).bind(now(), sourceId, targetId, t),
+        db.prepare(`DELETE FROM links WHERE ${where} AND NOT ${cites}`).bind(sourceId, targetId, t),
       ]);
       return { removed: del.meta.changes > 0 };
     },

@@ -11,7 +11,7 @@ import { hashFor, memoryLink, NAV, parseHash } from "../ui/lib/route.js";
 import { fieldLabel, FIELD_KEYS, inUse, KINDS, sortSubjects, subjectHref, subjectQuery, subjectsOf, validSlug } from "../ui/lib/subjects.js";
 import { FIELD_KEYS as STORE_FIELD_KEYS, KINDS as STORE_KINDS } from "../subjects/store.js";
 import { redoUndo } from "../ui/lib/drawer.js";
-import { ApiError, describeError, isMissingRoute, request } from "../ui/lib/api.js";
+import { ApiError, describeError, isMissingRoute, pendingNote, request } from "../ui/lib/api.js";
 import { backupItems } from "../ui/screens/health.js";
 import { daysLeft } from "../ui/screens/trash.js";
 import { trashQuery } from "../ui/lib/filters.js";
@@ -388,4 +388,9 @@ test("subjectsOf finds the cards a memory is about, from its outgoing about link
   assert.deepEqual(subjectsOf([link({ other_id: "m9" })], subjects), [], "an about link to an ordinary memory is not a subject");
   assert.deepEqual(subjectsOf(null, subjects), []);
   assert.deepEqual(subjectsOf([link()], null), [], "without the list of subjects there is nothing to say");
+});
+
+test("a saved change whose brief clear is pending is told, and any other reply says nothing", () => {
+  assert.match(pendingNote({ ok: true, briefs: "pending" }), /is saved.*nightly run/);
+  for (const reply of [{ ok: true }, null, undefined]) assert.equal(pendingNote(reply), "");
 });

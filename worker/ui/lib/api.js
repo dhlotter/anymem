@@ -35,6 +35,9 @@ export async function request(path, { method = "GET", body } = {}, fetchFn = (..
   return data;
 }
 
+/** What to tell the owner when a change is saved but the clear of the briefs that cite the memory failed. Empty for any other reply. */
+export const pendingNote = (reply) => (reply?.briefs === "pending" ? "The change is saved. A brief still holds old text from this memory, and the nightly run clears it." : "");
+
 /** The text to show for a failed call. A lost race on an edit gets its own wording. */
 export function describeError(err) {
   if (!(err instanceof ApiError)) return "Something went wrong in the page.";

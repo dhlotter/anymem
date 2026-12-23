@@ -1,5 +1,6 @@
 // The dashboard. One page, hash routes, one small module per screen, and the shell around them.
-import { request } from "./lib/api.js";
+import { pendingNote, request as send } from "./lib/api.js";
+import { notify } from "./lib/dom.js";
 import { hashFor, parseHash } from "./lib/route.js";
 import { watchTables } from "./lib/tablekit.js";
 import { createShell } from "./shell.js";
@@ -16,6 +17,12 @@ import * as trash from "./screens/trash.js";
 
 const SCREENS = { home, search, memories, activity, trash, capsule, people, subjects, health, audit };
 const main = document.getElementById("main");
+// Every screen sends through this, so an undo or a restore says it from wherever it was clicked.
+const request = async (...args) => {
+  const reply = await send(...args);
+  if (pendingNote(reply)) notify(pendingNote(reply), { seconds: 30 });
+  return reply;
+};
 const shell = createShell({ request });
 const ctx = { request, now: () => Date.now(), shell };
 let shown = null; // { name, handle } the screen on show, and what its mount returned
