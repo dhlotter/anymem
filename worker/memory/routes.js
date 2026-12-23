@@ -220,7 +220,8 @@ export async function unlink(c) {
   await guardDevice(c, source);
   await guardDevice(c, target);
   // The citations of a brief are how a later forget or a private link finds the text to clear, so they only go together with the brief.
-  if (String(body.type).trim().toLowerCase() === "derived_from" && (await env.DB.prepare("SELECT 1 AS n FROM subjects WHERE id = ?").bind(source).first())) {
+  const cites = "SELECT 1 AS n FROM links JOIN subjects s ON s.id = source_id WHERE source_id = ? AND target_id = ? AND link_type = 'derived_from'";
+  if (typeof body.type === "string" && body.type.trim().toLowerCase() === "derived_from" && (await env.DB.prepare(cites).bind(source, target).first())) {
     throw badRequest("A brief keeps the links to the memories it cites. Save your own brief and they go with the old one.", "brief_citation");
   }
   const { removed } = await createStore(env.DB, now).unlink(source, target, body.type, { userOnly: actor.kind === "device" });

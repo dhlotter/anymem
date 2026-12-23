@@ -26,6 +26,7 @@
 // Building briefs needs SUBJECTS_AUTO and SUBJECTS_BRIEFS both on: a brief is a model's reading of free text, which is less certain than
 // a link, so it has its own switch.
 import { auditStatement } from "../audit.js";
+import { dropCapsule } from "../capsule.js";
 import { createStore } from "../memory/store.js";
 import { BRIEF_FORMAT, buildBrief, checkBrief, MAX_IDS, MAX_LINES, memberHash, NEWEST_MEMBERS, OLDEST_MEMBERS, renderBrief, withBrief } from "../subjects/brief.js";
 import { briefsOn, proposeOn } from "../subjects/auto.js";
@@ -175,6 +176,8 @@ async function buildOne(env, { now, store }, subject, shown) {
                AND (m.deleted_at IS NOT NULL OR m.valid_until IS NOT NULL OR m.superseded_by IS NOT NULL OR m.status IN ('pending', 'deprecated')${subject.scope === "private" ? "" : ` OR ${PRIVATE_MEMBER}`})) THEN NULL ELSE updated_at END WHERE id = ?`,
           )
           .bind(JSON.stringify(cited), card),
+        // A card in the capsule would keep the old text in the cache, with no link left that says where it came from.
+        ...dropCapsule(env.DB),
         env.DB.prepare(DROP_BUILT_TEXT_SQL).bind(card),
         env.DB.prepare("DELETE FROM links WHERE source_id = ? AND link_type = 'derived_from'").bind(card),
         // The links carry the card's own revision and not the clock, because DROP_BUILT_TEXT_SQL compares the two, and a build that wrote the same text again leaves the revision where it was.

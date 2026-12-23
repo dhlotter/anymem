@@ -623,17 +623,23 @@ test("the link from a brief to a memory it cites cannot be removed on its own", 
   const res = await post(app, "/unlink", { source_id: card, target_id: ids[0], type: " Derived_From " });
   assert.equal(res.status, 400);
   assert.equal(res.json.code, "brief_citation");
+  const none = await seed(app, { name: "other", text: "Something else." });
+  assert.deepEqual((await post(app, "/unlink", { source_id: card, target_id: none, type: "derived_from" })).json, { ok: true, removed: false });
   await post(app, "/forget", { id: ids[0] });
   assert.doesNotMatch((await row(app, card)).body, /12 kilos/);
 });
 
-test("a clear drops the cached capsule that holds the card", async () => {
+for (const how of ["clear", "rebuild"]) test(`a ${how} drops the cached capsule that holds the card`, async () => {
   const { app, card, ids } = await builtCard();
   await app.env.DB.prepare("UPDATE memories SET status = 'canonical', pinned = 1 WHERE id = ?").bind(card).run();
   for (const tag of ["capsule:core", "capsule-slot:identity"]) await app.env.DB.prepare("INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)").bind(card, tag).run();
   const capsule = async () => JSON.stringify((await app.call("/prompt-capsules/core")).json);
   assert.match(await capsule(), /12 kilos/);
-  assert.equal((await post(app, "/forget", { id: ids[0] })).status, 200);
+  if (how === "clear") assert.equal((await post(app, "/forget", { id: ids[0] })).status, 200);
+  else {
+    await storeOf(app).unlink(ids[0], card, "about");
+    assert.equal((await build(app)).built, 1);
+  }
   assert.doesNotMatch(await capsule(), /12 kilos/);
 });
 
