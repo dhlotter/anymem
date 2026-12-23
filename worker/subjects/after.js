@@ -119,7 +119,7 @@ export async function afterSubjects(env, { id, content, name, neighbours = [], h
       }
       if (assigned) counters.bump("subjects.assigned", assigned);
       // The shared briefs that cite a memory that is now private go at once.
-      if (found.private_ids.length) await clearCiting(env, { ids: [id], now, sharedOnly: true, why: "member.private" });
+      if (found.private_ids.length) await clearCiting(env, { ids: [id], now, sharedOnly: true, after: true, why: "member.private" });
       if (found.ambiguous.length && !backfill) counters.bump("subjects.ambiguous");
     }
     // A hint proposes a new subject only when the memory was linked to nothing. A device that may not see private subjects never proposes:

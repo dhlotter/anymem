@@ -167,7 +167,7 @@ const byId = (method) =>
     const entry = await createStore(env.DB, now)[method](id);
     indexLater(c, id);
     // An undo that closes a memory cannot be known before it runs, so it clears after. A failure is an error for the person, and the nightly step is the backup.
-    if (method !== "softDelete" && (entry.deleted_at !== null || entry.valid_until !== null)) await clearCiting(env, { ids: [id], now, ctx: c.ctx, why: "member.gone", strict: true });
+    if (method !== "softDelete" && (entry.deleted_at !== null || entry.valid_until !== null)) await clearCiting(env, { ids: [id], now, ctx: c.ctx, after: true, why: "member.gone", strict: true });
     return json({ ok: true, entry });
   };
 
@@ -203,7 +203,7 @@ export async function link(c) {
   // before the link is stored (a failure stops the link), and once more after it, for a brief that was built in between.
   const toPrivate = type === "about" && (await clearBeforeLink(env, { source, target, now, ctx: c.ctx }));
   const { created } = await createStore(env.DB, now).link(source, target, type);
-  if (toPrivate) await clearCiting(env, { ids: [source], now, ctx: c.ctx, sharedOnly: true, why: "member.private", strict: true });
+  if (toPrivate) await clearCiting(env, { ids: [source], now, ctx: c.ctx, sharedOnly: true, after: true, why: "member.private", strict: true });
   return json({ ok: true, created });
 }
 

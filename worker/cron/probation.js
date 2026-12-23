@@ -59,6 +59,6 @@ export async function runProbation(env, { now, budget }) {
     if (results.length === room) out.more = true;
   }
   // A memory that went to the trash may have fed a brief, and that brief goes with it. The briefs step checks this too, a night later.
-  if (retired.length && budget.has(CLEAR_COST + 1)) await clearCiting(env, { ids: retired, now, why: "member.gone", room: () => budget.has(CLEAR_COST + 4) }).catch(() => console.error("brief clear failed"));
+  if (retired.length && budget.has(CLEAR_COST + 1)) await clearCiting(env, { ids: retired, now, after: true, why: "member.gone", room: () => budget.has(CLEAR_COST + 4) }).catch(() => console.error("brief clear failed"));
   return out;
 }

@@ -43,7 +43,7 @@ export async function createSubject(c) {
 async function hideMembers({ env, ctx, now }, id) {
   await env.DB.prepare(SHED_MEMBERS_SQL).bind(id, id).run();
   const { results } = await env.DB.prepare("SELECT source_id FROM links WHERE target_id = ? AND link_type = 'about'").bind(id).all();
-  await clearCiting(env, { ids: results.map((r) => r.source_id), now, ctx, sharedOnly: true, why: "member.private", strict: true });
+  await clearCiting(env, { ids: results.map((r) => r.source_id), now, ctx, sharedOnly: true, after: true, why: "member.private", strict: true });
 }
 
 /** POST /subject/update {id | slug, name?, kind?, brief?, fields?, aliases?, scope?, status?} */
