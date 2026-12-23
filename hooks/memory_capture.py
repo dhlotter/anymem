@@ -301,6 +301,9 @@ def reader(fmt: str):
     return READERS[fmt]
 
 
+SPEAKER_RE = re.compile(r"^([ \t]*)(USER|ASSISTANT):", re.M)
+
+
 def build_text(turns: list) -> tuple:
     """(condensed transcript text, user characters). Per message caps, newest messages kept up to the total cap."""
     user_chars = 0
@@ -311,6 +314,8 @@ def build_text(turns: list) -> tuple:
             continue
         if who == "USER":
             user_chars += len(text)
+        # A speaker label inside a message (a quoted page or log) would read as a new turn, and pass as something the person said.
+        text = SPEAKER_RE.sub(r"\1> \2:", text)
         capped.append((who, text[:2500] if who == "USER" else text[:1200]))
     out, total = [], 0
     for who, text in reversed(capped):  # newest first until the cap, then restore order
