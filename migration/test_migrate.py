@@ -177,7 +177,15 @@ check("a backup without subjects sends empty lists and no schema", all(p["subjec
 fake = Fake()
 with contextlib.redirect_stdout(io.StringIO()):
     m.load_document(fake, dict(many, schema_version=8, subjects=[{"id": "i0", "slug": "pip"}], link_rejections=[{"source_id": "i1", "target_id": "i0"}]), page=50)
-check("subjects and link rejections travel only with the last page", [len(p["subjects"]) for p in fake.pages] == [0, 0, 1] and [len(p["link_rejections"]) for p in fake.pages] == [0, 0, 1])
+check("link rejections travel only with the last page", [len(p["link_rejections"]) for p in fake.pages] == [0, 0, 1])
+fake = Fake()
+with contextlib.redirect_stdout(io.StringIO()):
+    m.load_document(fake, dict(many, schema_version=8, subjects=[{"id": "i60", "slug": "shed"}, {"id": "i119", "slug": "pip", "scope": "private"}, {"id": "ghost", "slug": "ghost", "scope": "private"}],
+                               links=[{"source_id": "i0", "target_id": "i119", "link_type": "about", "created_at": 1}, {"source_id": "i1", "target_id": "i2", "link_type": "related", "created_at": 1}]), page=50)
+check("the private card goes first, then the other cards", [e["id"] for e in fake.pages[0]["entries"][:3]] == ["i119", "i60", "i0"])
+check("a subject travels with its card, one without a card with the first page", [[s["id"] for s in p["subjects"]] for p in fake.pages] == [["i60", "i119", "ghost"], [], []])
+check("an about link travels with its memory, and all links with the last page", [len(p["links"]) for p in fake.pages] == [1, 0, 2])
+check("every entry is still sent once", sorted(e["id"] for p in fake.pages for e in p["entries"]) == sorted(e["id"] for e in many["entries"]))
 check("the schema version goes on every page", all(p["schema_version"] == 8 for p in fake.pages))
 check("reindex runs until nothing remains", fake.reindex == 3 and res["reindex_rounds"] == 3)
 for old in (7, None):

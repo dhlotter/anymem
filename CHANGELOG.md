@@ -20,6 +20,10 @@ Subjects are made in session. You and your agent decide what is a subject, and t
 
 14. **A retired or trashed shared subject no longer un-hides a private member.** A memory in a private subject and in a shared one is shown to a closed device only while the shared subject is in use. A retired subject, one whose card is in the trash, and a pending proposal keep their links as history and grant no reads, so a fold or a retirement cannot publish a private member.
 15. **A brief save refuses a cited memory that went meanwhile.** The save batch checks that none of the memories the brief cites was deprecated, replaced or trashed since the check ran, or for a shared subject has joined a private subject. If one has, the batch rolls back, the step counts a conflict and the subject is tried again the next night, instead of waiting for the nightly clear.
+16. **Built text leaves the history with its links.** A brief that a later build or your own text replaced stayed as a version of the card, with nothing left to say which memories it came from, so forgetting one of them did not take it away. Now the batch that replaces the brief deletes those versions. **Behaviour change:** an undo no longer brings back an earlier build. A brief you wrote still comes back.
+17. **A restore hides before it shows.** Private subjects and the links to them go in with the memories they hide, not with the last page. A private subject that cannot be stored refuses the import with 409 `private_subject`, and a malformed link is refused before the first write. Devices come back last. `migrate_v1_to_v2.py load` sends each page what it needs.
+18. **A new memory of a private subject is hidden from its first moment.** The link is stored with the memory, not after the reply, and a memory that replaces a private one joins the same subjects.
+19. **A quoted speaker label is not a speaker.** A line starting with `USER:` inside a message no longer reads as your own words when facts are checked against what you said.
 
 ## [2.4.0] 2026-12-07
 

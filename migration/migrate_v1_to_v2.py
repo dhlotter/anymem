@@ -401,7 +401,9 @@ def fetch_source(http: Http, say=print, previous: "dict | None" = None) -> dict:
 
 
 def load_document(http: Http, doc: dict, say=print, page: int = PAGE) -> dict:
-    """Paged POST /import with each page's versions and questions, links, link rejections, subjects and devices with the last page, then POST /admin/reindex until nothing is left. Returns timings and counts."""
+    """Paged POST /import, then POST /admin/reindex until nothing is left. Returns timings and counts.
+    What hides a memory travels with it: the subject cards go first, each with its subject, and a page carries the about links of its memories.
+    All links, the link rejections and the devices go with the last page."""
     t0 = time.time()
     # A Worker older than the backup's schema (a 2.3 Worker does not check the schema on /import) would take the memories and skip the
     # subjects it does not know, private ones included, which leaves their members visible. So the Worker is asked first, before any write.
@@ -410,7 +412,12 @@ def load_document(http: Http, doc: dict, say=print, page: int = PAGE) -> dict:
         have = http.call("GET", "/health").get("schema_version")
         if not isinstance(have, int) or have < want:
             raise RuntimeError("this backup is from schema %d and the Worker is at %s. Update the Worker and run its migrations first, then load again." % (want, have))
-    entries = doc["entries"]
+    subjects = doc.get("subjects", [])
+    cards = {s.get("id") for s in subjects}
+    # Private cards before the other cards: a page is hidden only by subjects that are in the store or on the page itself.
+    private = {s.get("id") for s in subjects if s.get("scope") == "private"}
+    entries = sorted(doc["entries"], key=lambda e: (e["id"] not in private, e["id"] not in cards))
+    here = {e["id"] for e in entries}
     versions_of, questions_of = {}, {}
     totals = {"imported": 0, "skipped": 0, "versions": 0, "questions": 0, "links": 0, "devices": 0, "errors": []}
     for v in doc["versions"]:
@@ -420,10 +427,11 @@ def load_document(http: Http, doc: dict, say=print, page: int = PAGE) -> dict:
     for at in range(0, max(len(entries), 1), page):
         part = entries[at:at + page]
         last = at + page >= len(entries)
+        ids = {e["id"] for e in part}
         body = {"format": 2, "entries": part, "versions": [v for e in part for v in versions_of.get(e["id"], [])],
                 "questions": [q for e in part for q in questions_of.get(e["id"], [])],
-                "links": doc["links"] if last else [], "devices": doc["devices"] if last else [], "offset": 0, "limit": max(len(part), 1),
-                "link_rejections": doc.get("link_rejections", []) if last else [], "subjects": doc.get("subjects", []) if last else []}
+                "links": doc["links"] if last else [l for l in doc["links"] if l["link_type"] == "about" and l["source_id"] in ids], "devices": doc["devices"] if last else [], "offset": 0, "limit": max(len(part), 1),
+                "link_rejections": doc.get("link_rejections", []) if last else [], "subjects": [s for s in subjects if s.get("id") in ids or (at == 0 and s.get("id") not in here)]}
         # The schema the backup was made at goes on every page as well, so the Worker checks it too.
         if "schema_version" in doc:
             body["schema_version"] = doc["schema_version"]

@@ -78,8 +78,7 @@ test("a person's own brief, saved after a system build, is not wiped when a memb
   assert.equal((await post(app, "/forget", { id: m })).status, 200);
   assert.equal((await row(app, cottage)).body, mine);
   const versions = await rows(app, "SELECT snapshot FROM memory_versions WHERE memory_id = ?", cottage);
-  assert.ok(versions.length >= 2, "the history of the card is still there");
-  assert.ok(versions.some((v) => /Dana stays/.test(JSON.parse(v.snapshot).body)), "including the system's earlier text");
+  assert.ok(versions.every((v) => !/Dana stays/.test(v.snapshot)), "the built text went from the history with its links, so the forgotten memory cannot be read there");
   // the member that was forgotten is the person's to restore, and the brief is still theirs
   assert.equal((await post(app, "/restore", { id: m })).status, 200);
   assert.equal((await row(app, cottage)).body, mine);

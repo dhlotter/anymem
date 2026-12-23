@@ -23,6 +23,14 @@ export const CLEARED = "members_changed";
 export const MAX_CLEARS = 20;
 /** What blanking one card costs: the read of the card, and the one batch that writes it. Removing the question vectors and indexing come after. */
 export const CLEAR_COST = 2;
+/**
+ * SQL that deletes the versions of a card that hold text (bind the card id), when its brief was built from memories. Run it in the
+ * batch that replaces the brief, before the derived_from links go: the links are the only way a later clear finds the card, so
+ * text left in the history would stay readable after its memory is forgotten or made private, and an undo could bring it back.
+ * A card with no such link holds a person's own text, and that history stays.
+ */
+export const DROP_BUILT_TEXT_SQL = `DELETE FROM memory_versions WHERE memory_id = ? AND TRIM(COALESCE(json_extract(snapshot, '$.body'), '')) <> ''
+  AND EXISTS (SELECT 1 FROM links WHERE source_id = memory_versions.memory_id AND link_type = 'derived_from')`;
 // The ids of the vectors the model's questions about a card have, read with the card.
 const QUESTION_VECTORS = (c) => `(SELECT json_group_array(k.vector_id) FROM memory_keys k WHERE k.memory_id = ${c} AND k.key_type = 'question' AND k.vector_id IS NOT NULL)`;
 

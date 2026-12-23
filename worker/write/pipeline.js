@@ -8,7 +8,7 @@
 //  6. neighbours  embed and find the closest live memories, from Vectorize plus the memories of the last ten minutes
 //  7. near        0.95 or above refuses, 0.85 to 0.95 stores with a warning
 //  8. contradict  a clash with a neighbour is settled by two agreeing model answers, else both stay live. Never for a capture
-//  9. store       one D1 batch
+//  9. store       one D1 batch, with the links to private subjects, so a private memory is never readable before it is hidden
 // 10. after       index and classify the kind in the background, then link the memory to its subjects (SUBJECTS_AUTO)
 //
 // The profile and person origins are pinned. They skip steps 6 to 8 and go straight to the store.
@@ -16,9 +16,9 @@ import { createCounters } from "../counters.js";
 import { takeModelSlot, takeWriteSlot, writeRefused } from "../limits.js";
 import { ADMIN_ORIGINS, adminHeld, adminOnlyMessage, adminOnlyTags, parseMemory } from "../memory/parse.js";
 import { createStore } from "../memory/store.js";
-import { afterSubjects } from "../subjects/after.js";
+import { afterSubjects, privateLinkStatements } from "../subjects/after.js";
 import { clearCiting } from "../subjects/clear.js";
-import { hiddenIds } from "../subjects/private.js";
+import { hiddenIds, INHERIT_PRIVATE_SQL } from "../subjects/private.js";
 import { indexMemories } from "../search/indexer.js";
 import { judgeConflict } from "./conflict.js";
 import { classifyKind } from "./kind.js";
@@ -192,10 +192,14 @@ async function run({ env, ctx, now, actorId, actorKind, memoryIds }, w, counters
   const conflictNeighbours = actorKind === "device" ? neighbours.map((n) => (ADMIN_ORIGINS.includes(n.origin) ? { ...n, adminOnly: true } : n)) : neighbours;
   const decision = isCapture ? { action: "none" } : await judgeConflict(env, parsed.content, conflictNeighbours, counters);
 
-  // 9
+  // 9. The id is made here, because the links that hide the memory go in the batch that stores it.
+  const id = crypto.randomUUID();
+  const subjectInput = { content: textOf(parsed), name: parsed.name ?? "", neighbours, actor, origin: w.origin };
+  const inherit = decision.action === "replace" ? [env.DB.prepare(INHERIT_PRIVATE_SQL).bind(id, decision.oldId, id, decision.oldId)] : [];
+  const linking = await privateLinkStatements(env, { id, now, counters, ...subjectInput });
   const entry = await store.create(
-    { ...parsed, origin: w.origin, harness: w.harness, session: w.session, probation_until: isCapture ? now() + PROBATION_MS : null },
-    { unlessLiveDuplicate: !allowDuplicate },
+    { ...parsed, id, origin: w.origin, harness: w.harness, session: w.session, probation_until: isCapture ? now() + PROBATION_MS : null },
+    { unlessLiveDuplicate: !allowDuplicate, extra: [...inherit, ...linking] },
   );
   if (!entry) {
     // A racing write of the same text landed between the check and the insert.
@@ -204,6 +208,7 @@ async function run({ env, ctx, now, actorId, actorKind, memoryIds }, w, counters
   }
   memoryIds.push(entry.id);
   counters.bump("capture.accepted");
+  if (linking.length) counters.bump("subjects.assigned", linking.length / 2); // a link and its audit row each
 
   const body = { ok: true, id: entry.id, status: entry.status, tags: entry.tags };
   if (top && top.similarity >= WARN_SIMILARITY) {
@@ -221,7 +226,8 @@ async function run({ env, ctx, now, actorId, actorKind, memoryIds }, w, counters
         // The replaced memory may no longer feed a brief, so the briefs that cite it are blanked BEFORE it is replaced. If they cannot be
         // blanked the old memory is not replaced (both are kept), so a card never holds the text of a memory that is no longer live.
         await clearCiting(env, { ids: [decision.oldId], now, ctx, why: "member.gone", strict: true });
-        await store.supersede(decision.oldId, entry.id, now());
+        // The links are copied again here, for a private link the old memory got since the insert.
+        await store.supersede(decision.oldId, entry.id, now(), "supersede", inherit);
         memoryIds.push(decision.oldId);
         counters.bump("conflicts.replaced");
         body.replaced = { id: decision.oldId, reason: "contradiction" };
@@ -237,6 +243,6 @@ async function run({ env, ctx, now, actorId, actorKind, memoryIds }, w, counters
   }
 
   // 10
-  ctx.waitUntil(afterWrite(env, entry.id, now, { content: textOf(parsed), name: parsed.name ?? "", neighbours, hint: w.subject, actor, origin: w.origin }));
+  ctx.waitUntil(afterWrite(env, entry.id, now, { ...subjectInput, hint: w.subject }));
   return { status: 200, body };
 }

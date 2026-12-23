@@ -30,7 +30,7 @@ import { createStore } from "../memory/store.js";
 import { BRIEF_FORMAT, buildBrief, checkBrief, MAX_IDS, MAX_LINES, memberHash, NEWEST_MEMBERS, OLDEST_MEMBERS, renderBrief, withBrief } from "../subjects/brief.js";
 import { briefsOn, proposeOn } from "../subjects/auto.js";
 import { nameOf } from "../subjects/store.js";
-import { auditRow, CLEAR_COST, CLEARED, clearIneligible } from "../subjects/clear.js";
+import { auditRow, CLEAR_COST, CLEARED, clearIneligible, DROP_BUILT_TEXT_SQL } from "../subjects/clear.js";
 import { indexMemories } from "../search/indexer.js";
 
 export { CLEARED };
@@ -174,6 +174,7 @@ async function buildOne(env, { now, store }, subject, shown) {
                AND (m.deleted_at IS NOT NULL OR m.valid_until IS NOT NULL OR m.superseded_by IS NOT NULL OR m.status IN ('pending', 'deprecated')${subject.scope === "private" ? "" : ` OR ${IN_PRIVATE}`})) THEN NULL ELSE updated_at END WHERE id = ?`,
           )
           .bind(JSON.stringify(cited), card),
+        env.DB.prepare(DROP_BUILT_TEXT_SQL).bind(card),
         env.DB.prepare("DELETE FROM links WHERE source_id = ? AND link_type = 'derived_from'").bind(card),
         env.DB
           .prepare("INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence) SELECT ?, id, 'derived_from', ?, 'system', NULL FROM memories WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))")

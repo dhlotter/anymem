@@ -40,6 +40,32 @@ const linkStatement = (env, ts, memoryId, l, sharedOnly = false) =>
     )
     .bind(memoryId, l.subject_id, ts, l.confidence, memoryId, l.subject_id, memoryId, l.subject_id, l.subject_id, memoryId, ...(sharedOnly ? [l.subject_id] : []));
 
+/** One link of an assignment and its audit row. The audit row must follow the link in the batch, it is written only when the link was made. */
+const assignStatements = (env, ts, id, l, sharedOnly) => [
+  linkStatement(env, ts, id, l, sharedOnly),
+  systemAudit(env, ts, "assign", "assign.link", `how:${l.how}.conf:${confText(l.confidence)}`, [id, l.subject_id], 200, { ifChanged: true }),
+];
+
+/**
+ * The links of a memory that is about to be stored to private subjects, as statements for the batch that stores it, so there is no moment
+ * at which a closed device can read it. The shared links wait for afterSubjects, which sees these and adds no shared one. Never throws:
+ * a failure is counted and afterSubjects tries again after the reply.
+ * @param {{DB: any}} env
+ * @param {{id: string, content: string, name?: string, neighbours?: {id: string, similarity: number}[], actor?: {kind: string, id: string}, origin?: string, now: () => number, counters: {bump: (name: string, n?: number) => void}}} f id is the id the memory will have
+ * @returns {Promise<any[]>}
+ */
+export async function privateLinkStatements(env, { id, content, name, neighbours, actor, origin, now, counters }) {
+  if (!autoOn(env)) return [];
+  try {
+    const { links, private_ids } = await assignMemory(env, { id, content, name, neighbours, origin, actor });
+    return links.filter((l) => private_ids.includes(l.subject_id)).flatMap((l) => assignStatements(env, now(), id, l));
+  } catch {
+    counters.bump("subjects.failed");
+    console.error("private subject match failed");
+    return [];
+  }
+}
+
 /** True when the writer is a device that may not see private subjects, or a device that cannot be found. Costs one read. */
 async function isClosedDevice(env, actor) {
   if (actor?.kind !== "device") return false;
@@ -68,8 +94,7 @@ export async function afterSubjects(env, { id, content, name, neighbours = [], h
     const ts = now();
     const statements = [];
     for (const l of found.links) {
-      statements.push(linkStatement(env, ts, id, l, Boolean(backfill)));
-      statements.push(systemAudit(env, ts, "assign", "assign.link", `how:${l.how}.conf:${confText(l.confidence)}`, [id, l.subject_id], 200, { ifChanged: true }));
+      statements.push(...assignStatements(env, ts, id, l, Boolean(backfill)));
     }
     if (found.ambiguous.length && !backfill) {
       statements.push(systemAudit(env, ts, "assign", "assign.ambiguous", `how:ambiguous.n:${found.ambiguous.length}`, [id, ...found.ambiguous_ids]));

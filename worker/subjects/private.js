@@ -70,6 +70,15 @@ export async function visibleOnly(db, rows, actor, idOf = (r) => r.id) {
 export const DROP_PRIVATE_EVIDENCE_SQL = `DELETE FROM links WHERE target_id = ? AND link_type = 'about' AND made_by = 'system'
   AND source_id IN (SELECT x.source_id FROM links x JOIN subjects p ON p.id = x.target_id WHERE x.link_type = 'about' AND p.scope = 'private')`;
 
+/**
+ * SQL that gives a memory the about links of the one it replaces, when that one belongs to a private subject. Bind the new id, the old id,
+ * the new id and the old id. All its about links go along, so the new memory is readable by exactly the devices that could read the old one.
+ */
+export const INHERIT_PRIVATE_SQL = `INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence)
+  SELECT ?, target_id, link_type, created_at, made_by, confidence FROM links WHERE source_id = ? AND link_type = 'about'
+    AND EXISTS (SELECT 1 FROM memories WHERE id = ?)
+    AND EXISTS (SELECT 1 FROM links x JOIN subjects p ON p.id = x.target_id WHERE x.source_id = ? AND x.link_type = 'about' AND p.scope = 'private')`;
+
 /** SQL that deletes the links the system made from the members of one subject (bind its id twice) to subjects that are not private. For a subject that has just become private. */
 export const SHED_MEMBERS_SQL = `DELETE FROM links WHERE link_type = 'about' AND made_by = 'system' AND target_id <> ?
   AND source_id IN (SELECT source_id FROM links WHERE target_id = ? AND link_type = 'about')

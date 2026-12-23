@@ -1,7 +1,9 @@
 // Import of export format v2 (a backup or GET /export). Idempotent by id: a memory that exists is skipped whole, with its
 // versions and questions, so sending a page twice changes nothing. Rows are stored as they are, so ids, times, validity,
 // the trash time and the content come back exactly. Search keys are not imported. After the last page call /admin/reindex.
-// The links, the link rejections, the subjects and the devices go in with the page that reaches the end of the entries list.
+// The links, the link rejections and the devices go in with the page that reaches the end of the entries list. What hides a memory from a
+// closed device does not wait for that page: the cards of private subjects go in before any other memory, each with its subject row, and
+// a memory goes in with its links to private subjects, in one batch. So a restore that is halfway, or that stopped, shows nothing.
 import { badRequest, conflict, HttpError } from "../http.js";
 import { FTS_INSERT } from "../memory/store.js";
 import { memoryIdFits } from "../search/chunk.js";
@@ -52,14 +54,17 @@ function checkChild(rows, name, fields) {
   }
 }
 
-const groupBy = (rows) => {
+const groupBy = (rows, key = "memory_id") => {
   const map = new Map();
-  for (const r of rows) (map.get(r.memory_id) ?? map.set(r.memory_id, []).get(r.memory_id)).push(r);
+  for (const r of rows) (map.get(r[key]) ?? map.set(r[key], []).get(r[key])).push(r);
   return map;
 };
 
-/** The statements that store one memory with its tags, versions and questions. One batch, so it is all or nothing. */
-function statementsFor(db, entry, values, versions, questions) {
+/** The rows a list of batch results changed. */
+const changes = (results) => results.reduce((n, r) => n + r.meta.changes, 0);
+
+/** The statements that store one memory with its tags, versions and questions, and with hides, the rows that hide it. One batch, so it is all or nothing. */
+function statementsFor(db, entry, values, versions, questions, hides = []) {
   const marks = MEMORY_COLUMNS.map(() => "?").join(", ");
   const out = [db.prepare(`INSERT INTO memories (${MEMORY_COLUMNS.join(", ")}) VALUES (${marks})`).bind(...values)];
   if (entry.tags.length) out.push(db.prepare("INSERT INTO memory_tags (memory_id, tag) SELECT ?, value FROM json_each(?)").bind(entry.id, JSON.stringify([...new Set(entry.tags)])));
@@ -77,23 +82,38 @@ function statementsFor(db, entry, values, versions, questions) {
         .bind(entry.id, JSON.stringify(questions)),
     );
   }
-  out.push(db.prepare(FTS_INSERT).bind(entry.id));
+  out.push(db.prepare(FTS_INSERT).bind(entry.id), ...hides);
   return out;
 }
 
+/** Throws a 400 for a link or a link rejection that is malformed. Run over the whole lists before the first write. */
+function checkLinks(links, rejections) {
+  for (const l of links) {
+    if (![l?.source_id, l?.target_id, l?.link_type].every((v) => typeof v === "string" && v) || !isTime(l.created_at)) throw badRequest("A link needs source_id, target_id, link_type and created_at.");
+    if (l.made_by !== undefined && l.made_by !== "user" && l.made_by !== "system") throw badRequest("made_by must be user or system.");
+    if (l.confidence !== undefined && l.confidence !== null && typeof l.confidence !== "number") throw badRequest("confidence must be a number or null.");
+  }
+  for (const l of rejections) {
+    if (![l?.source_id, l?.target_id, l?.link_type].every((v) => typeof v === "string" && v) || !isTime(l.created_at)) throw badRequest("A link rejection needs source_id, target_id, link_type and created_at.");
+  }
+}
+
 /** A backup from before link provenance has no made_by or confidence, so the defaults apply: a user link, no confidence. */
-async function importLinks(db, links) {
+const linkStatement = (db, l) =>
+  db
+    .prepare("INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence) SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM memories WHERE id = ?) AND EXISTS (SELECT 1 FROM memories WHERE id = ?)")
+    .bind(l.source_id, l.target_id, l.link_type, l.created_at, l.made_by ?? "user", l.confidence ?? null, l.source_id, l.target_id);
+
+/**
+ * Run statements that add links or subjects, a batch at a time, and return the number of rows added. A link the system made to a shared
+ * subject makes a private member readable, so it is taken away again in the batch that could bring it or its subject in, never later.
+ */
+async function addThenShed(db, statements) {
   let added = 0;
-  for (let i = 0; i < links.length; i += LINK_BATCH) {
-    const statements = links.slice(i, i + LINK_BATCH).map((l) => {
-      if (![l?.source_id, l?.target_id, l?.link_type].every((v) => typeof v === "string" && v) || !isTime(l.created_at)) throw badRequest("A link needs source_id, target_id, link_type and created_at.");
-      if (l.made_by !== undefined && l.made_by !== "user" && l.made_by !== "system") throw badRequest("made_by must be user or system.");
-      if (l.confidence !== undefined && l.confidence !== null && typeof l.confidence !== "number") throw badRequest("confidence must be a number or null.");
-      return db
-        .prepare("INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence) SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM memories WHERE id = ?) AND EXISTS (SELECT 1 FROM memories WHERE id = ?)")
-        .bind(l.source_id, l.target_id, l.link_type, l.created_at, l.made_by ?? "user", l.confidence ?? null, l.source_id, l.target_id);
-    });
-    added += (await db.batch(statements)).reduce((n, r) => n + r.meta.changes, 0);
+  for (let i = 0; i < statements.length; i += LINK_BATCH) {
+    const part = statements.slice(i, i + LINK_BATCH);
+    const done = await db.batch([...part, db.prepare(SHED_ALL_SQL)]);
+    added += changes(done.slice(0, part.length));
   }
   return added;
 }
@@ -102,13 +122,12 @@ async function importLinks(db, links) {
 async function importLinkRejections(db, rejections) {
   let added = 0;
   for (let i = 0; i < rejections.length; i += LINK_BATCH) {
-    const statements = rejections.slice(i, i + LINK_BATCH).map((l) => {
-      if (![l?.source_id, l?.target_id, l?.link_type].every((v) => typeof v === "string" && v) || !isTime(l.created_at)) throw badRequest("A link rejection needs source_id, target_id, link_type and created_at.");
-      return db
+    const statements = rejections.slice(i, i + LINK_BATCH).map((l) =>
+      db
         .prepare("INSERT OR IGNORE INTO link_rejections (source_id, target_id, link_type, created_at) SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM memories WHERE id = ?) AND EXISTS (SELECT 1 FROM memories WHERE id = ?)")
-        .bind(l.source_id, l.target_id, l.link_type, l.created_at, l.source_id, l.target_id);
-    });
-    added += (await db.batch(statements)).reduce((n, r) => n + r.meta.changes, 0);
+        .bind(l.source_id, l.target_id, l.link_type, l.created_at, l.source_id, l.target_id),
+    );
+    added += changes(await db.batch(statements));
   }
   return added;
 }
@@ -125,6 +144,23 @@ function jsonColumn(value, fallback, isArray) {
   }
 }
 
+/** The statement that adds one subject when its card memory is in the store, or null when the row is malformed. */
+function subjectStatement(db, s) {
+  const id = typeof s?.id === "string" ? s.id : null;
+  const scope = s?.scope ?? "shared";
+  const fields = jsonColumn(s?.fields, "{}", false);
+  const aliases = jsonColumn(s?.aliases, "[]", true);
+  // The brief columns arrived in 0007. A backup from before has none, which means a brief that was never built.
+  const memberHash = s?.member_hash ?? "";
+  const staleReason = s?.stale_reason ?? "";
+  const builtAt = s?.built_at ?? null;
+  const briefOk = typeof memberHash === "string" && memberHash.length <= MAX_HASH_CHARS && typeof staleReason === "string" && staleReason.length <= MAX_REASON_CHARS && (builtAt === null || isTime(builtAt));
+  if (!id || typeof s.slug !== "string" || !s.slug || !SUBJECT_KINDS.includes(s.kind) || !SUBJECT_STATUSES.includes(s.status) || !["shared", "private"].includes(scope) || fields === null || aliases === null || !briefOk || !isTime(s.created_at) || !isTime(s.updated_at)) return null;
+  return db
+    .prepare("INSERT OR IGNORE INTO subjects (id, slug, kind, status, scope, fields, aliases, created_at, updated_at, member_hash, built_at, stale_reason) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM memories WHERE id = ?)")
+    .bind(id, s.slug, s.kind, s.status, scope, fields, aliases, s.created_at, s.updated_at, memberHash, builtAt, staleReason, id);
+}
+
 /**
  * The subjects. A row goes in only when its card memory is in the store by now, so a card that was not imported takes its
  * subject with it. A slug that is taken already is skipped. A backup from before subjects has none.
@@ -133,28 +169,48 @@ function jsonColumn(value, fallback, isArray) {
 async function importSubjects(db, subjects, errors) {
   const statements = [];
   for (const s of subjects) {
-    const id = typeof s?.id === "string" ? s.id.slice(0, 64) : null;
-    const scope = s?.scope ?? "shared";
-    const fields = jsonColumn(s?.fields, "{}", false);
-    const aliases = jsonColumn(s?.aliases, "[]", true);
-    // The brief columns arrived in 0007. A backup from before has none, which means a brief that was never built.
-    const memberHash = s?.member_hash ?? "";
-    const staleReason = s?.stale_reason ?? "";
-    const builtAt = s?.built_at ?? null;
-    const briefOk = typeof memberHash === "string" && memberHash.length <= MAX_HASH_CHARS && typeof staleReason === "string" && staleReason.length <= MAX_REASON_CHARS && (builtAt === null || isTime(builtAt));
-    if (!id || typeof s.slug !== "string" || !s.slug || !SUBJECT_KINDS.includes(s.kind) || !SUBJECT_STATUSES.includes(s.status) || !["shared", "private"].includes(scope) || fields === null || aliases === null || !briefOk || !isTime(s.created_at) || !isTime(s.updated_at)) {
-      errors.push({ id, error: "A subject needs id, slug, a kind and status it knows, scope shared or private, fields as a JSON object, aliases as a JSON list, created_at and updated_at, and member_hash, built_at and stale_reason when it has them." });
-    } else {
-      statements.push(
-        db
-          .prepare("INSERT OR IGNORE INTO subjects (id, slug, kind, status, scope, fields, aliases, created_at, updated_at, member_hash, built_at, stale_reason) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM memories WHERE id = ?)")
-          .bind(id, s.slug, s.kind, s.status, scope, fields, aliases, s.created_at, s.updated_at, memberHash, builtAt, staleReason, id),
-      );
-    }
+    const statement = subjectStatement(db, s);
+    if (statement) statements.push(statement);
+    else errors.push({ id: typeof s?.id === "string" ? s.id.slice(0, 64) : null, error: "A subject needs id, slug, a kind and status it knows, scope shared or private, fields as a JSON object, aliases as a JSON list, created_at and updated_at, and member_hash, built_at and stale_reason when it has them." });
   }
-  let added = 0;
-  for (let i = 0; i < statements.length; i += LINK_BATCH) added += (await db.batch(statements.slice(i, i + LINK_BATCH))).reduce((n, r) => n + r.meta.changes, 0);
-  return added;
+  return addThenShed(db, statements);
+}
+
+/**
+ * The private subjects of the document that the store does not have yet, each with the entry of its card (null when the card is in the store).
+ * A private subject that cannot be stored would leave its card and members readable by every device, so any problem refuses the whole
+ * import with 409 private_subject, before anything is written.
+ * @returns {Promise<{subject: any, entry: any}[]>}
+ */
+async function planPrivate(db, subjects, entries) {
+  const rows = subjects.filter((s) => s?.scope === "private");
+  if (!rows.length) return [];
+  const [have, slugs, cards] = await db.batch([
+    db.prepare("SELECT id FROM subjects WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(rows.map((s) => s.id ?? ""))),
+    db.prepare("SELECT slug FROM subjects WHERE slug IN (SELECT value FROM json_each(?))").bind(JSON.stringify(rows.map((s) => s.slug ?? ""))),
+    db.prepare("SELECT id FROM memories WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(rows.map((s) => s.id ?? ""))),
+  ]);
+  const stored = new Set(have.results.map((r) => r.id));
+  const taken = new Set(slugs.results.map((r) => r.slug));
+  const present = new Set(cards.results.map((r) => r.id));
+  const entryOf = new Map(entries.map((e) => [e?.id, e]));
+  const refuse = (s, why) => conflict(`The private subject ${String(s.slug ?? s.id).slice(0, 64)} cannot be restored: ${why}. Nothing was written, because its memories would be readable by every device. Correct the document, or take the subject and its memories out of it, and retry.`, "private_subject");
+  const plan = [];
+  for (const s of rows) {
+    if (stored.has(s.id)) continue; // the store's own row is newer and stays, private or not
+    if (!subjectStatement(db, s)) throw refuse(s, "its row is malformed");
+    if (taken.has(s.slug)) throw refuse(s, "its slug is taken by another subject");
+    taken.add(s.slug);
+    const entry = present.has(s.id) ? null : entryOf.get(s.id);
+    if (entry === undefined) throw refuse(s, "its card memory is not in the document or the store");
+    try {
+      if (entry) memoryValues(entry);
+    } catch (err) {
+      throw refuse(s, `its card is not valid (${err.message})`);
+    }
+    plan.push({ subject: s, entry });
+  }
+  return plan;
 }
 
 /**
@@ -184,8 +240,7 @@ async function importDevices(db, devices, errors, reactivate, now) {
     }
   }
   if (!statements.length) return { changes: 0, reactivated };
-  const changes = (await db.batch(statements)).reduce((n, r) => n + r.meta.changes, 0);
-  return { changes, reactivated };
+  return { changes: changes(await db.batch(statements)), reactivated };
 }
 
 /**
@@ -205,12 +260,15 @@ export async function importV2(env, body, { offset, limit }, memoryIds, { now = 
   if (!Array.isArray(reactivate) || !reactivate.every((x) => typeof x === "string")) throw badRequest("reactivate_devices must be a list of device ids.");
   checkChild(lists.versions, "versions", { seq: "number", snapshot: "string", reason: "string", created_at: "number" });
   checkChild(lists.questions, "questions", { position: "number", text: "string", created_at: "number" });
+  checkLinks(lists.links, lists.link_rejections);
   // A backup from a newer schema may hold rows this store cannot take, such as a subject kind it does not know. A dropped private
   // subject row would leave its card and members readable by every device, so the whole import is refused before anything is written.
   if (Number.isInteger(body.schema_version)) {
     const mine = Number((await db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").first())?.value ?? 0);
     if (body.schema_version > mine) throw conflict(`This backup is from schema ${body.schema_version} and this store is at ${mine}. Upgrade the Worker and run its migrations first.`, "schema_newer");
   }
+
+  const plan = await planPrivate(db, lists.subjects, body.entries);
 
   const page = body.entries.slice(offset, offset + limit);
   const nextOffset = offset + page.length;
@@ -220,23 +278,52 @@ export async function importV2(env, body, { offset, limit }, memoryIds, { now = 
   const versionsOf = groupBy(lists.versions);
   const questionsOf = groupBy(lists.questions);
 
+  const subjectOf = new Map(lists.subjects.map((s) => [s?.id, s]));
+  const { results: hidden } = await db.prepare("SELECT id FROM subjects WHERE scope = 'private'").all();
+  const privateIds = new Set([...hidden, ...plan.map((p) => p.subject)].map((s) => s.id));
+  const privateLinksOf = groupBy(lists.links.filter((l) => l.link_type === "about" && privateIds.has(l.target_id)), "source_id");
+
+  let links = 0;
+  let subjects = 0;
   const errors = [];
   const counts = { imported: 0, skipped: 0, versions: 0, questions: 0 };
   const note = (entry, err) => {
     if (errors.length < MAX_ERRORS) errors.push({ id: typeof entry?.id === "string" ? entry.id.slice(0, 64) : null, error: err instanceof HttpError ? err.message : `The entry could not be stored (${String(err?.message ?? err).slice(0, 120)}).` });
   };
+  const store = async (entry) => {
+    const values = memoryValues(entry);
+    seen.add(entry.id);
+    const versions = versionsOf.get(entry.id) ?? [];
+    const questions = questionsOf.get(entry.id) ?? [];
+    const row = subjectOf.has(entry.id) ? subjectStatement(db, subjectOf.get(entry.id)) : null;
+    const linked = (privateLinksOf.get(entry.id) ?? []).map((l) => linkStatement(db, l));
+    const done = await db.batch(statementsFor(db, entry, values, versions, questions, [...linked, ...(row ? [row] : [])]));
+    if (row) subjects += done.at(-1).meta.changes;
+    if (linked.length) links += changes(done.slice(done.length - linked.length - (row ? 1 : 0), row ? -1 : undefined));
+    memoryIds.push(entry.id);
+    counts.imported++;
+    counts.versions += versions.length;
+    counts.questions += questions.length;
+  };
+  // The cards of private subjects first, wherever they are in the document. A failure here stops the import: no member is in yet.
+  const early = new Set();
+  for (const { subject, entry } of plan) {
+    if (!entry) {
+      subjects += (await subjectStatement(db, subject).run()).meta.changes;
+    } else {
+      try {
+        await store(entry);
+      } catch (err) {
+        throw conflict(`The card of the private subject ${subject.slug.slice(0, 64)} could not be stored (${String(err?.message ?? err).slice(0, 120)}). The import stopped before any other memory of this page went in. Correct the document and retry.`, "private_subject");
+      }
+      early.add(entry.id);
+    }
+  }
   const one = async (entry) => {
+    if (early.has(entry?.id)) return;
     if (typeof entry?.id === "string" && seen.has(entry.id)) return void counts.skipped++;
     try {
-      const values = memoryValues(entry);
-      seen.add(entry.id);
-      const versions = versionsOf.get(entry.id) ?? [];
-      const questions = questionsOf.get(entry.id) ?? [];
-      await db.batch(statementsFor(db, entry, values, versions, questions));
-      memoryIds.push(entry.id);
-      counts.imported++;
-      counts.versions += versions.length;
-      counts.questions += questions.length;
+      await store(entry);
     } catch (err) {
       seen.delete(entry?.id);
       counts.skipped++;
@@ -246,24 +333,23 @@ export async function importV2(env, body, { offset, limit }, memoryIds, { now = 
   for (let i = 0; i < page.length; i += PARALLEL) await Promise.all(page.slice(i, i + PARALLEL).map(one));
 
   const remaining = Math.max(0, body.entries.length - nextOffset);
-  let links = 0;
   let linkRejections = 0;
-  let subjects = 0;
   let devices = 0;
   let reactivated = [];
   if (remaining === 0) {
-    links = await importLinks(db, lists.links);
+    links += await addThenShed(db, lists.links.map((l) => linkStatement(db, l)));
     linkRejections = await importLinkRejections(db, lists.link_rejections);
-    subjects = await importSubjects(db, lists.subjects, errors);
-    const dev = await importDevices(db, lists.devices, errors, reactivate, Date.now());
-    devices = dev.changes;
-    reactivated = dev.reactivated;
+    subjects += await importSubjects(db, lists.subjects, errors);
     // A backup older than the store may carry links the store has since taken away (the system's links to shared subjects of a memory that
     // is private now, the derived_from links of a brief that was cleared). They come back with the links above, so the two rules that took them
     // away run again over everything: the system's shared links go from memories that have a private link, and a card that cites a memory
     // that may not feed it is blanked. The nightly run does the second one too, for what is left over.
     await db.prepare(SHED_ALL_SQL).run();
     await clearIneligible(env, { now, ctx });
+    // The devices are last, so none can read before the store is as private as it was.
+    const dev = await importDevices(db, lists.devices, errors, reactivate, Date.now());
+    devices = dev.changes;
+    reactivated = dev.reactivated;
   }
   return { ok: true, format: 2, ...counts, links, link_rejections: linkRejections, subjects, devices, reactivated_devices: reactivated, errors, next_offset: nextOffset, remaining };
 }
