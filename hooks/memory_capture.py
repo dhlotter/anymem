@@ -301,6 +301,19 @@ def reader(fmt: str):
     return READERS[fmt]
 
 
+SPEAKER_RE = re.compile(r"^([ \t]*)(USER|ASSISTANT):", re.M)
+
+
+def quote_speakers(who: str, text: str) -> str:
+    """A speaker label inside a message (a quoted page or log) must not pass as something the person said, so it gets a "> ". In the person's
+    own message their words end at the first one, and the rest is written as the assistant's, which the fact checks do not read."""
+    first = SPEAKER_RE.search(text)
+    if not first:
+        return text
+    own, quoted = text[:first.start()].rstrip(), SPEAKER_RE.sub(r"\1> \2:", text[first.start():])
+    return f"{own}\n\nASSISTANT: {quoted}" if who == "USER" else SPEAKER_RE.sub(r"\1> \2:", text)
+
+
 def build_text(turns: list) -> tuple:
     """(condensed transcript text, user characters). Per message caps, newest messages kept up to the total cap."""
     user_chars = 0
@@ -311,6 +324,7 @@ def build_text(turns: list) -> tuple:
             continue
         if who == "USER":
             user_chars += len(text)
+        text = quote_speakers(who, text)
         capped.append((who, text[:2500] if who == "USER" else text[:1200]))
     out, total = [], 0
     for who, text in reversed(capped):  # newest first until the cap, then restore order

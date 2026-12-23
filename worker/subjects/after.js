@@ -1,8 +1,9 @@
 // What the write path does about subjects once the reply has gone: link the memory to the subjects it is about, record each
 // link in the audit trail, and when nothing matched and the extractor named a new subject, hand that name to the proposal step.
-// It never throws and it does nothing at all unless autoOn(env). A failure is counted and swallowed, the nightly job and
+// afterSubjects never throws and it does nothing at all unless autoOn(env). A failure is counted and swallowed, the nightly job and
 // the person's own clicks do not depend on it. A hint becomes a proposal only with SUBJECTS_PROPOSE on as well.
 import { auditStatement } from "../audit.js";
+import { HttpError } from "../http.js";
 import { assignMemory } from "./assign.js";
 import { autoOn, proposeOn } from "./auto.js";
 import { clearCiting } from "./clear.js";
@@ -26,9 +27,10 @@ export const systemAudit = (env, ts, step, route, how, memoryIds, status = 200, 
  * One system link, as a statement for a batch. It is made only when both ends are live, the pair was not rejected by a person,
  * and (the one thing the nightly read cannot promise, because a person may link the memory a moment later) a memory that belongs to a
  * private subject is not given a shared subject, which would make it visible to every device. A private target is always allowed,
- * except in the backfill (sharedOnly), which checks again here that the subject is still shared, because it may have turned private since the read.
+ * except in the backfill (only is shared), which checks again here that the subject is still shared, because it may have turned private since the
+ * read. The links that go in with a new memory (only is private) check the opposite: a subject that turned shared would make the memory readable.
  */
-const linkStatement = (env, ts, memoryId, l, sharedOnly = false) =>
+const linkStatement = (env, ts, memoryId, l, only) =>
   env.DB
     .prepare(
       `INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence)
@@ -36,9 +38,38 @@ const linkStatement = (env, ts, memoryId, l, sharedOnly = false) =>
        WHERE EXISTS (SELECT 1 FROM memories WHERE id = ? AND deleted_at IS NULL AND valid_until IS NULL) AND EXISTS (SELECT 1 FROM memories WHERE id = ? AND deleted_at IS NULL)
          AND NOT EXISTS (SELECT 1 FROM link_rejections WHERE source_id = ? AND target_id = ? AND link_type = 'about')
          AND (EXISTS (SELECT 1 FROM subjects WHERE id = ? AND scope = 'private')
-              OR NOT EXISTS (SELECT 1 FROM links x JOIN subjects p ON p.id = x.target_id WHERE x.source_id = ? AND x.link_type = 'about' AND p.scope = 'private'))${sharedOnly ? "\n         AND EXISTS (SELECT 1 FROM subjects WHERE id = ? AND scope = 'shared')" : ""}`,
+              OR NOT EXISTS (SELECT 1 FROM links x JOIN subjects p ON p.id = x.target_id WHERE x.source_id = ? AND x.link_type = 'about' AND p.scope = 'private'))${only ? "\n         AND EXISTS (SELECT 1 FROM subjects WHERE id = ? AND scope = ?)" : ""}`,
     )
-    .bind(memoryId, l.subject_id, ts, l.confidence, memoryId, l.subject_id, memoryId, l.subject_id, l.subject_id, memoryId, ...(sharedOnly ? [l.subject_id] : []));
+    .bind(memoryId, l.subject_id, ts, l.confidence, memoryId, l.subject_id, memoryId, l.subject_id, l.subject_id, memoryId, ...(only ? [l.subject_id, only] : []));
+
+/** One link of an assignment and its audit row. The audit row must follow the link in the batch, it is written only when the link was made. */
+const assignStatements = (env, ts, id, l, only) => [
+  linkStatement(env, ts, id, l, only),
+  systemAudit(env, ts, "assign", "assign.link", `how:${l.how}.conf:${confText(l.confidence)}`, [id, l.subject_id], 200, { ifChanged: true }),
+];
+
+/**
+ * The links of a memory that is about to be stored to private subjects, as statements for the batch that stores it, so there is no moment
+ * at which a closed device can read it. The shared links wait for afterSubjects, which sees these and adds no shared one. When the match
+ * fails the write is refused with 503, because it could store private text in the open. A store without private subjects has nothing to hide, so there the write goes on.
+ * @param {{DB: any}} env
+ * @param {{id: string, content: string, name?: string, neighbours?: {id: string, similarity: number}[], actor?: {kind: string, id: string}, origin?: string, now: () => number, counters: {bump: (name: string, n?: number) => void}}} f id is the id the memory will have
+ * @returns {Promise<{statements: any[], links: number}>}
+ */
+export async function privateLinkStatements(env, { id, content, name, neighbours, actor, origin, now, counters }) {
+  if (!autoOn(env)) return { statements: [], links: 0 };
+  try {
+    const { links, private_ids } = await assignMemory(env, { id, content, name, neighbours, origin, actor });
+    const hiding = links.filter((l) => private_ids.includes(l.subject_id));
+    return { statements: hiding.flatMap((l) => assignStatements(env, now(), id, l, "private")), links: hiding.length };
+  } catch {
+    counters.bump("subjects.failed");
+    console.error("private subject match failed");
+    const none = await env.DB.prepare("SELECT NOT EXISTS (SELECT 1 FROM subjects WHERE scope = 'private') AS none").first().then((r) => r?.none === 1, () => false);
+    if (none) return { statements: [], links: 0 };
+    throw new HttpError(503, "subjects_unavailable", "The subjects could not be read, so nothing was saved. Try again.");
+  }
+}
 
 /** True when the writer is a device that may not see private subjects, or a device that cannot be found. Costs one read. */
 async function isClosedDevice(env, actor) {
@@ -68,8 +99,7 @@ export async function afterSubjects(env, { id, content, name, neighbours = [], h
     const ts = now();
     const statements = [];
     for (const l of found.links) {
-      statements.push(linkStatement(env, ts, id, l, Boolean(backfill)));
-      statements.push(systemAudit(env, ts, "assign", "assign.link", `how:${l.how}.conf:${confText(l.confidence)}`, [id, l.subject_id], 200, { ifChanged: true }));
+      statements.push(...assignStatements(env, ts, id, l, backfill && "shared"));
     }
     if (found.ambiguous.length && !backfill) {
       statements.push(systemAudit(env, ts, "assign", "assign.ambiguous", `how:ambiguous.n:${found.ambiguous.length}`, [id, ...found.ambiguous_ids]));

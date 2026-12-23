@@ -5,6 +5,7 @@ import { badRequest, conflict, notFound } from "../http.js";
 import { createStore } from "../memory/store.js";
 import { MAX_TAGS, parseMemory } from "../memory/parse.js";
 import { LIVE } from "../system.js";
+import { DROP_BUILT_TEXT_SQL } from "./clear.js";
 import { DROP_PRIVATE_EVIDENCE_SQL, hiddenWhere, mayBeRestricted, SHED_ON_SHARE_SQL } from "./private.js";
 
 export const KINDS = ["person", "pet", "asset", "product", "project", "area", "topic"];
@@ -257,8 +258,8 @@ export function createSubjectStore(db, now = Date.now) {
         set.kind = kind;
       }
       // The person's text cites no memory. The links of an earlier system build go in the same batch as the new text, or forgetting a
-      // memory that build cited would blank the person's own brief and its versions.
-      const own = written ? [db.prepare("DELETE FROM links WHERE source_id = ? AND link_type = 'derived_from'").bind(id)] : [];
+      // memory that build cited would blank the person's own brief and its versions. The built text goes from the history with them.
+      const own = written ? [db.prepare(DROP_BUILT_TEXT_SQL).bind(id), db.prepare("DELETE FROM links WHERE source_id = ? AND link_type = 'derived_from'").bind(id)] : [];
       // The kind is in the card's description and its subject-kind tag, so every new version of the card writes both with the row's
       // kind, and a name or brief edit after an undo cannot leave the tag behind. Its other tags stay.
       const others = cardTags.filter((t) => !t.startsWith("subject-kind:"));

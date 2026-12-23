@@ -30,7 +30,7 @@ import { createStore } from "../memory/store.js";
 import { BRIEF_FORMAT, buildBrief, checkBrief, MAX_IDS, MAX_LINES, memberHash, NEWEST_MEMBERS, OLDEST_MEMBERS, renderBrief, withBrief } from "../subjects/brief.js";
 import { briefsOn, proposeOn } from "../subjects/auto.js";
 import { nameOf } from "../subjects/store.js";
-import { auditRow, CLEAR_COST, CLEARED, clearIneligible } from "../subjects/clear.js";
+import { auditRow, CLEAR_COST, CLEARED, clearIneligible, DROP_BUILT_TEXT_SQL } from "../subjects/clear.js";
 import { indexMemories } from "../search/indexer.js";
 
 export { CLEARED };
@@ -174,10 +174,12 @@ async function buildOne(env, { now, store }, subject, shown) {
                AND (m.deleted_at IS NOT NULL OR m.valid_until IS NOT NULL OR m.superseded_by IS NOT NULL OR m.status IN ('pending', 'deprecated')${subject.scope === "private" ? "" : ` OR ${IN_PRIVATE}`})) THEN NULL ELSE updated_at END WHERE id = ?`,
           )
           .bind(JSON.stringify(cited), card),
+        env.DB.prepare(DROP_BUILT_TEXT_SQL).bind(card),
         env.DB.prepare("DELETE FROM links WHERE source_id = ? AND link_type = 'derived_from'").bind(card),
+        // The links carry the card's own revision and not the clock, because DROP_BUILT_TEXT_SQL compares the two, and a build that wrote the same text again leaves the revision where it was.
         env.DB
-          .prepare("INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence) SELECT ?, id, 'derived_from', ?, 'system', NULL FROM memories WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))")
-          .bind(card, at, JSON.stringify(cited)),
+          .prepare("INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence) SELECT ?, id, 'derived_from', (SELECT updated_at FROM memories WHERE id = ?), 'system', NULL FROM memories WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))")
+          .bind(card, card, JSON.stringify(cited)),
         env.DB.prepare("UPDATE subjects SET stale_reason = '', built_at = ?, member_hash = ?, updated_at = CASE WHEN status <> 'active' THEN ? ELSE updated_at END, status = 'active' WHERE id = ? AND status IN ('active', 'stale')").bind(at, hash, at, card),
         auditStatement(env.DB, auditRow(now, { route: "brief.build", ok: true, how: `model.lines:${lines.length}`, ids: [card, ...cited], started })),
       ],

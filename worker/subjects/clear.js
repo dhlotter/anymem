@@ -21,8 +21,18 @@ import { withBrief } from "./brief.js";
 export const CLEARED = "members_changed";
 /** At most this many cards are blanked in one nightly pass, so the pass stays inside its budget. The next night does the rest. */
 export const MAX_CLEARS = 20;
+/** ponytail: one card is tried this many times when edits keep landing on it, then a strict caller fails and the others leave it to the nightly step. Hide the brief on reads if that is ever seen. */
+const MAX_TRIES = 3;
 /** What blanking one card costs: the read of the card, and the one batch that writes it. Removing the question vectors and indexing come after. */
 export const CLEAR_COST = 2;
+/**
+ * SQL that deletes the versions of a card written since its brief was built (bind the card id): the built text, and any edit made on
+ * top of it. Run it in the batch that replaces the brief, before the derived_from links go: the links are the only way a later clear
+ * finds the card, so text left in the history would stay readable after its memory is forgotten or made private, and an undo could bring
+ * it back. The links carry the revision of the card that the build wrote, so what a person wrote before it stays, however many builds follow.
+ */
+export const DROP_BUILT_TEXT_SQL = `DELETE FROM memory_versions WHERE memory_id = ? 
+  AND json_extract(snapshot, '$.updated_at') >= (SELECT MIN(created_at) FROM links WHERE source_id = memory_versions.memory_id AND link_type = 'derived_from')`;
 // The ids of the vectors the model's questions about a card have, read with the card.
 const QUESTION_VECTORS = (c) => `(SELECT json_group_array(k.vector_id) FROM memory_keys k WHERE k.memory_id = ${c} AND k.key_type = 'question' AND k.vector_id IS NOT NULL)`;
 
@@ -45,10 +55,18 @@ export function auditRow(now, { route, ok, how, ids, started }) {
 }
 
 /**
- * Blank one card in one batch. No ifUpdatedAt: a privacy clear must not lose to an edit that landed a moment before.
+ * The cards that must be blanked, from a query kept as text so that the write can ask it again. With an id only that card, so the answer never depends on a limit.
+ * @typedef {{sql: string, binds: any[]}} Due
+ */
+const read = async (db, due, { id, limit } = {}) =>
+  (await db.prepare(`SELECT * FROM (${due.sql})${id ? " WHERE id = ?" : ""} ORDER BY id${limit ? " LIMIT ?" : ""}`).bind(...due.binds, ...(id ? [id] : []), ...(limit ? [limit] : [])).all()).results;
+
+/**
+ * Blank one card in one batch. The card must be as it was read and must still be due, both checked in the batch, so an edit that landed
+ * since is never blanked unread, and neither is a brief that became valid again. A NULL updated_at is refused and rolls the batch back.
  * @returns {Promise<void>}
  */
-async function blank(env, { now, store }, card, why, ids) {
+async function blank(env, { now, store }, due, card, why, ids) {
   const started = now();
   // A card edited by hand may have lost its frontmatter. The card is then made again with the frontmatter it needs.
   const content = withBrief(card.content, "") ?? `---\nname: ${card.slug}\ndescription: ${card.description}\nmetadata:\n  type: project\n---\n\n`;
@@ -56,9 +74,11 @@ async function blank(env, { now, store }, card, why, ids) {
   await store.update({
     id: card.id,
     content,
+    ifUpdatedAt: card.updated_at,
     reason: "brief",
     quiet: true,
     extra: [
+      env.DB.prepare(`UPDATE memories SET updated_at = CASE WHEN id IN (SELECT id FROM (${due.sql})) THEN updated_at ELSE NULL END WHERE id = ?`).bind(...due.binds, card.id),
       env.DB.prepare("DELETE FROM links WHERE source_id = ? AND link_type = 'derived_from'").bind(card.id),
       // Every earlier version whose text is not empty holds some brief, the one just replaced included (it is written in this batch, before
       // these statements). The history shows the versions that are left, and an earlier version cannot be read back to get the text.
@@ -86,19 +106,33 @@ async function blank(env, { now, store }, card, why, ids) {
  * Blank these cards, then bring their search keys and vectors up to date. With ctx the indexing runs after the reply, without it
  * (the nightly step) it is waited for. A card that cannot be blanked is logged and the others still are. With strict the error is
  * thrown at the end (after the others were tried), for a request that must fail rather than leave text readable that should be gone.
+ * An edit or a rebuild that lands between the read of a card and its blanking is never overwritten. The query runs again for that card then, and
+ * it is blanked only when it is still due: a person's own brief, or a build that no longer cites the memory, stays.
  * @param {{DB: any}} env
- * @param {{id: string, slug: string, description: string, content: string, qvec?: string}[]} cards
+ * @param {Due} due
+ * @param {{id: string, slug: string, description: string, content: string, updated_at: number, qvec?: string}[]} cards what the query answered
  * @param {{now: () => number, ctx?: {waitUntil: (p: Promise<any>) => void}, why: string, ids?: string[], room?: () => boolean, strict?: boolean}} f room says whether there is budget for one more card
  * @returns {Promise<string[]>} the ids of the cards that were blanked
  */
-async function clearCards(env, cards, { now, ctx, why, ids = [], room = () => true, strict = false }) {
+async function clearCards(env, due, cards, { now, ctx, why, ids = [], room = () => true, strict = false }) {
   const store = createStore(env.DB, now);
   const done = [];
   let failure = null;
-  for (const card of cards) {
+  for (let card of cards) {
     if (!room()) break;
     try {
-      await blank(env, { now, store }, card, why, ids);
+      for (let tries = 1; card; tries++) {
+        try {
+          await blank(env, { now, store }, due, card, why, ids);
+          break;
+        } catch (err) {
+          if (err?.status !== 409 || tries === MAX_TRIES) throw err;
+          [card] = await read(env.DB, due, { id: card.id });
+          // Asked after the read, so a retry leaves the caller the same allowance as a first try.
+          if (card && !room()) throw err;
+        }
+      }
+      if (!card) continue;
       done.push(card.id);
       // The vectors of the questions are not in the key rows any more, so nothing else would ever delete them.
       const vectors = JSON.parse(card.qvec ?? "[]").filter((v) => typeof v === "string" && vectorIdFits(v));
@@ -118,13 +152,11 @@ async function clearCards(env, cards, { now, ctx, why, ids = [], room = () => tr
 }
 
 // The cards that cite these memories (ids is a JSON list). With a target, only when that subject is private.
-const citingStatement = (db, ids, { sharedOnly, target }) =>
-  db
-    .prepare(
-      `SELECT DISTINCT s.id, s.slug, c.description, c.content, ${QUESTION_VECTORS("s.id")} AS qvec FROM links l JOIN subjects s ON s.id = l.source_id JOIN memories c ON c.id = s.id
-       WHERE l.link_type = 'derived_from' AND l.target_id IN (SELECT value FROM json_each(?))${sharedOnly ? " AND s.scope <> 'private'" : ""}${target ? " AND EXISTS (SELECT 1 FROM subjects WHERE id = ? AND scope = 'private')" : ""} ORDER BY s.id`,
-    )
-    .bind(ids, ...(target ? [target] : []));
+const citing = (ids, { sharedOnly, target }) => ({
+  sql: `SELECT DISTINCT s.id, s.slug, c.description, c.content, c.updated_at, ${QUESTION_VECTORS("s.id")} AS qvec FROM links l JOIN subjects s ON s.id = l.source_id JOIN memories c ON c.id = s.id
+       WHERE l.link_type = 'derived_from' AND l.target_id IN (SELECT value FROM json_each(?))${sharedOnly ? " AND s.scope <> 'private'" : ""}${target ? " AND EXISTS (SELECT 1 FROM subjects WHERE id = ? AND scope = 'private')" : ""}`,
+  binds: [ids, ...(target ? [target] : [])],
+});
 
 /**
  * Blank every card that cites one of these memories. Call it before a memory is forgotten or replaced, and after it is linked to a
@@ -137,8 +169,8 @@ const citingStatement = (db, ids, { sharedOnly, target }) =>
 export async function clearCiting(env, { ids, now, ctx, sharedOnly = false, why = "member.gone", room, strict = false }) {
   const list = [...new Set(ids)].filter((id) => typeof id === "string" && id);
   if (!list.length) return [];
-  const { results } = await citingStatement(env.DB, JSON.stringify(list), { sharedOnly }).all();
-  return clearCards(env, results, { now, ctx, why, ids: list.slice(0, 5), room, strict });
+  const due = citing(JSON.stringify(list), { sharedOnly });
+  return clearCards(env, due, await read(env.DB, due), { now, ctx, why, ids: list.slice(0, 5), room, strict });
 }
 
 /**
@@ -151,12 +183,10 @@ export async function clearCiting(env, { ids, now, ctx, sharedOnly = false, why 
  * @returns {Promise<boolean>} true when the target is a private subject
  */
 export async function clearBeforeLink(env, { source, target, now, ctx }) {
-  const [scope, citing] = await env.DB.batch([
-    env.DB.prepare("SELECT 1 AS n FROM subjects WHERE id = ? AND scope = 'private'").bind(target),
-    citingStatement(env.DB, JSON.stringify([source]), { sharedOnly: true, target }),
-  ]);
+  const due = citing(JSON.stringify([source]), { sharedOnly: true, target });
+  const [scope, cards] = await env.DB.batch([env.DB.prepare("SELECT 1 AS n FROM subjects WHERE id = ? AND scope = 'private'").bind(target), env.DB.prepare(due.sql).bind(...due.binds)]);
   const isPrivate = scope.results.length > 0;
-  if (isPrivate) await clearCards(env, citing.results, { now, ctx, why: "member.private", ids: [source], strict: true });
+  if (isPrivate) await clearCards(env, due, cards.results, { now, ctx, why: "member.private", ids: [source], strict: true });
   return isPrivate;
 }
 
@@ -176,13 +206,10 @@ const GONE = (extra) => `EXISTS (SELECT 1 FROM links l LEFT JOIN memories m ON m
  * @returns {Promise<string[]>} the ids of the cards that were blanked
  */
 export async function clearIneligible(env, { now, room, only, ctx, limit = MAX_CLEARS, strict = false }) {
-  const { results } = await env.DB
-    .prepare(
-      `SELECT s.id, s.slug, c.description, c.content, ${QUESTION_VECTORS("s.id")} AS qvec FROM subjects s JOIN memories c ON c.id = s.id
-       WHERE ${only ? "s.id = ? AND " : ""}(${GONE("1")} OR ${GONE("m.status = 'deprecated'")})
-       ORDER BY s.id LIMIT ?`,
-    )
-    .bind(...(only ? [only] : []), limit)
-    .all();
-  return clearCards(env, results, { now, ctx, why: "member.gone", room, strict });
+  const due = {
+    sql: `SELECT s.id, s.slug, c.description, c.content, c.updated_at, ${QUESTION_VECTORS("s.id")} AS qvec FROM subjects s JOIN memories c ON c.id = s.id
+       WHERE ${only ? "s.id = ? AND " : ""}(${GONE("1")} OR ${GONE("m.status = 'deprecated'")})`,
+    binds: only ? [only] : [],
+  };
+  return clearCards(env, due, await read(env.DB, due, { limit }), { now, ctx, why: "member.gone", room, strict });
 }

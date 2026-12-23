@@ -130,8 +130,8 @@ export function createStore(db, now = Date.now) {
 
   /**
    * Apply one change with a version row in front of it.
-   * The version number is the next free one. Two writers that read the same state both try the same number,
-   * the unique key rejects the second, and its whole batch rolls back. That is the lost race.
+   * Two writers that read the same state: the second finds that the row moved on, and its whole batch rolls back. That is the lost race.
+   * The version number alone cannot tell, because a rebuilt brief deletes the version it just wrote and so frees the number.
    * @param {string} id
    * @param {string} reason
    * @param {(cur: any, at: number) => Promise<{set?: Record<string, any>, tags?: string[]} | null>} plan
@@ -149,13 +149,14 @@ export function createStore(db, now = Date.now) {
     const at = Math.max(now(), cur.row.updated_at + 1);
     // The revision is checked again inside the batch, so a change that lands between the read and this write (a clear of a brief) is never
     // written over. A row that moved on gets a NULL updated_at, which NOT NULL refuses, and the whole batch rolls back.
-    const guard = ifUpdatedAt !== undefined ? [db.prepare("UPDATE memories SET updated_at = CASE WHEN updated_at = ? THEN updated_at ELSE NULL END WHERE id = ?").bind(ifUpdatedAt, id)] : [];
+    const guard = [db.prepare("UPDATE memories SET updated_at = CASE WHEN updated_at = ? THEN updated_at ELSE NULL END WHERE id = ?").bind(cur.row.updated_at, id)];
+    const lost = () => conflict("Another change landed first. Read the memory again and retry.", "lost_race");
     const run = async (statements) => {
       try {
         await db.batch(statements);
       } catch (err) {
-        if (/UNIQUE constraint failed: memory_versions/.test(String(err?.message))) throw conflict("Another change landed first. Read the memory again and retry.", "lost_race");
-        if (/NOT NULL constraint failed: memories\.updated_at/.test(String(err?.message))) throw conflict("The memory changed since you read it. Read it again and retry.", "stale_update");
+        if (/UNIQUE constraint failed: memory_versions/.test(String(err?.message))) throw lost();
+        if (/NOT NULL constraint failed: memories\.updated_at/.test(String(err?.message))) throw ifUpdatedAt === undefined ? lost() : conflict("The memory changed since you read it. Read it again and retry.", "stale_update");
         throw err;
       }
     };
@@ -216,10 +217,12 @@ export function createStore(db, now = Date.now) {
      * With unlessLiveDuplicate the row is only inserted when no live memory of the same project, or a global one, has the same content hash. The check and the insert
      * are one statement, so two racing writes of the same text store exactly one of them. Returns null when it lost.
      * @param {import("./parse.js").Parsed & {origin: string, harness?: string, session?: string, project?: string | null, kind?: string | null, status?: string | null, probation_until?: number | null, id?: string, created_at?: number, updated_at?: number, valid_until?: number | null, deleted_at?: number | null, recall_count?: number}} f
-     * @param {{unlessLiveDuplicate?: boolean}} [opts]
+     * extra is a list of prepared statements that join the batch of the insert, so a link that hides the memory is there from its first moment.
+     * They run also when the insert lost, so each must check that the memory exists.
+     * @param {{unlessLiveDuplicate?: boolean, extra?: any[]}} [opts]
      * @returns {Promise<Entry | null>}
      */
-    async create(f, { unlessLiveDuplicate = false } = {}) {
+    async create(f, { unlessLiveDuplicate = false, extra = [] } = {}) {
       if (!ORIGINS.includes(f.origin)) throw badRequest(`origin must be one of ${ORIGINS.join(", ")}.`);
       const status = f.status ?? "active";
       if (!STATUSES.includes(status)) throw badRequest(`status must be one of ${STATUSES.join(", ")}.`);
@@ -258,7 +261,7 @@ export function createStore(db, now = Date.now) {
       const statements = [insert];
       // The tag rows only go in when the memory row did.
       if (f.tags.length) statements.push(db.prepare("INSERT INTO memory_tags (memory_id, tag) SELECT ?, value FROM json_each(?) WHERE EXISTS (SELECT 1 FROM memories WHERE id = ?)").bind(id, JSON.stringify(f.tags), id));
-      statements.push(db.prepare(FTS_INSERT).bind(id));
+      statements.push(db.prepare(FTS_INSERT).bind(id), ...extra);
       const done = await db.batch(statements);
       if (done[0].meta.changes === 0) return null;
       const stored = await load(id);
@@ -337,16 +340,17 @@ export function createStore(db, now = Date.now) {
      * @param {string} newId
      * @param {number} at
      * @param {string} [reason] the reason on the version row
+     * @param {any[]} [extra] prepared statements that join the same batch
      * @returns {Promise<Entry>}
      */
-    async supersede(oldId, newId, at, reason = "supersede") {
+    async supersede(oldId, newId, at, reason = "supersede", extra) {
       if (oldId === newId) throw badRequest("A memory cannot supersede itself.");
       if (!(await get(newId))) throw notFound("No memory with the replacing id.");
       return mutate(oldId, reason, async (cur) => {
         if (cur.row.deleted_at !== null) throw notFound("No memory with that id.");
         if (cur.row.valid_until !== null) throw conflict("That memory is already closed.", "already_closed");
         return { set: { valid_until: at, superseded_by: newId } };
-      });
+      }, undefined, { extra });
     },
 
     /**

@@ -205,6 +205,9 @@ test("bad entries are reported and skipped, the good ones still go in", async ()
   await populate(source);
   const doc = await exportOf(source);
   const bad = structuredClone(doc);
+  // The card of a private subject is not skipped when it is bad, it refuses the whole import (audit-fixes.test.js), so the cards go last here.
+  const cards = new Set(bad.subjects.map((s) => s.id));
+  bad.entries.sort((a, b) => cards.has(a.id) - cards.has(b.id));
   bad.entries[0].origin = "nonsense";
   bad.entries[1].created_at = "yesterday";
   delete bad.entries[2].content;
@@ -331,7 +334,6 @@ test("a subject goes in only with its card memory, a taken slug is skipped, and 
     sub("m2", "pip"),
     sub("ghost", "ghost"),
     sub("m3", "cottage", { kind: "house" }),
-    sub("m4", "alpha", { scope: "secret" }),
     sub("m5", "beta", { fields: "[1]" }),
     sub("m6", "gamma", { aliases: "{}" }),
     sub("m7", "delta", { fields: { species: "dog" } }),
@@ -342,17 +344,18 @@ test("a subject goes in only with its card memory, a taken slug is skipped, and 
   assert.equal(reply.subjects, 2, "pip and the one with the defaults");
   assert.deepEqual((await rows(app, "SELECT id, slug FROM subjects ORDER BY id")).map((r) => ({ ...r })), [{ id: "m1", slug: "pip" }, { id: "m8", slug: "plain" }]);
   assert.deepEqual((await rows(app, "SELECT scope, fields, aliases FROM subjects WHERE id = 'm8'")).map((r) => ({ ...r })), [{ scope: "shared", fields: "{}", aliases: "[]" }]);
-  assert.deepEqual(reply.errors.map((e) => e.id), ["m3", "m4", "m5", "m6", "m7"], "the ghost card is dropped quietly, the malformed rows are reported");
+  assert.deepEqual(reply.errors.map((e) => e.id), ["m3", "m5", "m6", "m7"], "the ghost card is dropped quietly, the malformed rows are reported");
   assert.equal((await restore(app, { format: 2, entries, subjects }))[0].subjects, 0, "the same document twice adds nothing");
 });
 
-test("subjects come back with the last page, and a bad subjects list or allow_private value is refused", async () => {
+test("a subject comes back with its card, and a bad subjects list or allow_private value is refused", async () => {
   const source = await createApp();
   await populate(source);
   const doc = named(await exportOf(source));
   const fresh = await createApp();
   const replies = await restore(fresh, doc, 2);
-  assert.deepEqual(replies.map((r) => r.subjects), [0, 0, 0, 2], "they go in with the last page");
+  assert.equal(replies[0].subjects, 1, "the private one goes in with the first page");
+  assert.equal(replies.reduce((n, r) => n + r.subjects, 0), 2);
   assert.deepEqual((await dump(fresh)).subjects, (await dump(source)).subjects);
   const bad = await fresh.call("/import", { method: "POST", body: { format: 2, entries: [], subjects: "x" } });
   assert.equal(bad.status, 400);
