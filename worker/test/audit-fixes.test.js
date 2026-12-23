@@ -635,18 +635,21 @@ for (const how of ["clear", "rebuild"]) test(`a ${how} drops the cached capsule 
   for (const tag of ["capsule:core", "capsule-slot:identity"]) await app.env.DB.prepare("INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)").bind(card, tag).run();
   const capsule = async () => JSON.stringify((await app.call("/prompt-capsules/core")).json);
   assert.match(await capsule(), /12 kilos/);
+  const generation = async () => (await app.env.DB.prepare("SELECT value FROM meta WHERE key = 'capsule_gen'").first())?.value;
+  const before = await generation();
   if (how === "clear") assert.equal((await post(app, "/forget", { id: ids[0] })).status, 200);
   else {
     await storeOf(app).unlink(ids[0], card, "about");
     assert.equal((await build(app)).built, 1);
   }
+  assert.notEqual(await generation(), before, "a rebuild that is running does not store what it read");
   assert.doesNotMatch(await capsule(), /12 kilos/);
 });
 
-test("a link to a trashed private subject is refused and clears nothing", async () => {
+for (const end of ["target", "source"]) test(`a link to a private subject with its ${end} in the trash is refused and clears nothing`, async () => {
   const { app, card, ids } = await builtCard();
   const secret = await addSubject(app, { slug: "secret", scope: "private" });
-  await app.env.DB.prepare("UPDATE memories SET deleted_at = ? WHERE id = ?").bind(app.clock.t, secret).run();
+  await app.env.DB.prepare("UPDATE memories SET deleted_at = ? WHERE id = ?").bind(app.clock.t, end === "target" ? secret : ids[0]).run();
   assert.equal((await post(app, "/link", { source_id: ids[0], target_id: secret, type: "about" })).status, 404);
   assert.match((await row(app, card)).body, /12 kilos/);
 });
@@ -684,4 +687,45 @@ test("an undo that makes a memory deprecated again clears the brief that cites i
   assert.match((await row(app, card)).body, /12 kilos/);
   assert.equal((await post(app, "/undo", { id: ids[0] })).json.entry.status, "deprecated");
   assert.doesNotMatch((await row(app, card)).body, /12 kilos/);
+});
+
+test("an undo whose clear fails is kept and says so, because sending it again would take it back", async () => {
+  const { app, card, ids } = await builtCard();
+  await post(app, "/status", { id: ids[0], status: "deprecated" });
+  await post(app, "/status", { id: ids[0], status: "active" });
+  const race = duringClear(app, () => { throw new Error("D1 is away"); });
+  const res = await post(app, "/undo", { id: ids[0] });
+  assert.equal(race.ran, 1);
+  assert.equal(res.status, 200);
+  assert.equal(res.json.entry.status, "deprecated");
+  assert.equal(res.json.briefs, "pending");
+  assert.match((await row(app, card)).body, /12 kilos/);
+  await build(app);
+  assert.doesNotMatch((await row(app, card)).body, /12 kilos/);
+});
+
+test("a citation that a build adds while an unlink runs is not removed", async () => {
+  const { app, card, ids } = await builtCard();
+  const cited = () => rows(app, "SELECT target_id FROM links WHERE link_type = 'derived_from' AND source_id = ?", card);
+  await app.env.DB.prepare("DELETE FROM links WHERE link_type = 'derived_from' AND target_id = ?").bind(ids[0]).run();
+  const { prepare } = app.env.DB;
+  let added = false;
+  // The build lands right after the unlink has looked for the link.
+  app.env.DB.prepare = (sql) => {
+    const made = prepare.call(app.env.DB, sql);
+    if (added || !/^SELECT (made_by|1 AS n FROM links JOIN)/.test(sql)) return made;
+    return {
+      bind: (...args) => ({
+        first: async () => {
+          const found = await made.bind(...args).first();
+          added = true;
+          await prepare.call(app.env.DB, "INSERT INTO links (source_id, target_id, link_type, created_at, made_by) VALUES (?, ?, 'derived_from', 1, 'system')").bind(card, ids[0]).run();
+          return found;
+        },
+      }),
+    };
+  };
+  await post(app, "/unlink", { source_id: card, target_id: ids[0], type: "derived_from" });
+  assert.equal(added, true);
+  assert.ok((await cited()).some((l) => l.target_id === ids[0]));
 });

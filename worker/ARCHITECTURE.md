@@ -394,7 +394,7 @@ Errors are `{error, code}`. Replies below all carry `ok: true`.
 | `GET /list` | `{ok, entries, next_cursor}`. Entries are the full entry, content included. |
 | `GET /history?id=` | `{ok, id, versions: [{seq, reason, at, summary}]}`, newest first. The summary reads like `content +12 chars, status active to canonical, tags +x`. |
 | `POST /capture` | `{ok, id, status, tags}` |
-| `POST /update`, `/append`, `/status`, `/forget`, `/restore`, `/undo` | `{ok, entry}` |
+| `POST /update`, `/append`, `/status`, `/forget`, `/restore`, `/undo` | `{ok, entry}`, and `briefs: "pending"` on an undo or a restore whose brief clear failed and is left to the nightly step |
 | `POST /link` | `{ok, created}`, false when the link already existed |
 | `POST /unlink` | `{ok, removed}`, false when there was no such link |
 | `GET /links?id=` | `{ok, id, links: [{type, direction, other_id, other_name, made_by, confidence, created_at}]}`, see Links under Storage rules |

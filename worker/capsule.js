@@ -66,9 +66,11 @@ export async function getCapsule(db, now) {
   return { ...built, etag };
 }
 
-/** The statements that drop the cache and stop a rebuild that is running from storing what it read. */
-export const dropCapsule = (db) => [
-  db.prepare("DELETE FROM capsule_cache WHERE id = 1"),
+/** The statements that drop the cache and stop a rebuild that is running from storing what it read. With an id the cache goes only when that memory is in the capsule or tagged for it. */
+export const dropCapsule = (db, id) => [
+  id === undefined
+    ? db.prepare("DELETE FROM capsule_cache WHERE id = 1")
+    : db.prepare("DELETE FROM capsule_cache WHERE id = 1 AND (instr(body, ?) > 0 OR EXISTS (SELECT 1 FROM memory_tags WHERE memory_id = ? AND tag = 'capsule:core'))").bind(id, id),
   db.prepare("INSERT INTO meta (key, value) VALUES (?, '1') ON CONFLICT (key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)").bind(GENERATION_KEY),
 ];
 

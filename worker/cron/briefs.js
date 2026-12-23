@@ -177,7 +177,7 @@ async function buildOne(env, { now, store }, subject, shown) {
           )
           .bind(JSON.stringify(cited), card),
         // A card in the capsule would keep the old text in the cache, with no link left that says where it came from.
-        ...dropCapsule(env.DB),
+        ...dropCapsule(env.DB, card),
         env.DB.prepare(DROP_BUILT_TEXT_SQL).bind(card),
         env.DB.prepare("DELETE FROM links WHERE source_id = ? AND link_type = 'derived_from'").bind(card),
         // The links carry the card's own revision and not the clock, because DROP_BUILT_TEXT_SQL compares the two, and a build that wrote the same text again leaves the revision where it was.

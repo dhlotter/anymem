@@ -87,7 +87,7 @@ async function blank(env, { now, store }, due, card, why, ids) {
       env.DB.prepare(FTS_INSERT).bind(card.id),
       env.DB.prepare("DELETE FROM memory_versions WHERE memory_id = ? AND TRIM(COALESCE(json_extract(snapshot, '$.body'), '')) <> ''").bind(card.id),
       // A card can be a section of the capsule, whose cache holds its text. The request only names the memory it is about, not the card.
-      ...dropCapsule(env.DB),
+      ...dropCapsule(env.DB, card.id),
       // A retired subject keeps its status, and the change time only moves when the status does, as everywhere else.
       env.DB
         .prepare(
