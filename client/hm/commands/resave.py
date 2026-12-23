@@ -22,6 +22,12 @@ def run(ns):
     if not todo:
         print("nothing to resave" + (f" ({len(other)} other failure(s) are listed by doctor)" if other else ""))
         return 0
+    here = offline.worker_url()
+    # A record with no address (from an earlier release, or made while nothing was configured) is sent to the current Worker.
+    held = [f for f in todo if f.get("url") and f["url"] != here]
+    for f in held:
+        print("held: %s (saved for %s, not the Worker configured now)" % (f["payload"].get("name") or "a capture", f["url"]), file=sys.stderr)
+    todo = [f for f in todo if f not in held]
     if ns.dry_run:
         for f in todo:
             print("would resave %s" % (f["payload"].get("name") or "a capture"))
@@ -55,5 +61,6 @@ def run(ns):
             kept.append(f)
             print("still failing: %s (%s)" % (f["payload"].get("name") or "a capture", e), file=sys.stderr)
     offline.discard([f for f in todo if f not in kept])  # only what was handled, so a failure recorded meanwhile stays
-    print("resaved %d, %d still waiting" % (saved, len(kept)))
-    return 1 if kept else 0
+    waiting = len(kept) + len(held)
+    print("resaved %d, %d still waiting" % (saved, waiting))
+    return 1 if waiting else 0

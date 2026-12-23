@@ -12,6 +12,9 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ["ANYMEM_CACHE_DIR"] = tempfile.mkdtemp()
+os.environ["ANYMEM_CONFIG_DIR"] = tempfile.mkdtemp()
+os.environ["ANYMEM_URL"] = "https://one.example"
+os.environ["ANYMEM_TOKEN"] = "test"
 from hm import api, offline  # noqa: E402
 from hm.commands import resave  # noqa: E402
 
@@ -81,6 +84,21 @@ check("another HTTP error is kept and reported, with the status", "still failing
 check("the kept captures are the ones still failing, and the exit is 1", rc == 1 and sorted(f["payload"]["name"] for f in offline.failures() if f["kind"] == "capture") == ["m3", "m5"])
 offline.rewrite([])
 check("rewrite with nothing removes the file", offline.failures() == [])
+
+offline.record_failure("capture", "x", {"name": "w1", "content": "---\nname: w1\n---\nb"})
+os.environ["ANYMEM_URL"] = "https://two.example"
+sent.clear()
+api.request = good
+rc, out, err = run()
+check("a save meant for another Worker is held, not sent", rc == 1 and sent == [] and "held: w1" in err and len(offline.failures()) == 1)
+os.environ["ANYMEM_URL"] = "https://one.example"
+rc, out, _ = run()
+check("it is sent once that Worker is configured again", rc == 0 and len(sent) == 1 and offline.failures() == [])
+offline.rewrite([{"ts": 1, "kind": "capture", "reason": "x", "payload": {"name": "old", "content": "b"}}])
+os.environ["ANYMEM_URL"] = "https://two.example"
+rc, out, _ = run()
+check("a record from an earlier release, with no address, is still sent", rc == 0 and len(sent) == 2)
+os.environ["ANYMEM_URL"] = "https://one.example"
 
 
 def answer(status):
