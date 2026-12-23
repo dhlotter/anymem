@@ -144,7 +144,12 @@ def _parse(raw: bytes):
 
 
 def request(method: str, path: str, body=None, timeout: float = 30.0, settings: "config.Settings | None" = None):
-    return _parse(request_bytes(method, path, body, timeout, settings))
+    s = settings or config.load()
+    try:
+        return _parse(request_bytes(method, path, body, timeout, s))
+    except (ApiError, NetworkError) as e:
+        e.url = s.url  # the Worker this request was for. Settings read again later may name another one.
+        raise
 
 
 def list_all(query: dict, timeout: float = 30.0) -> list:

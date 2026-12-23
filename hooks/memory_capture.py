@@ -686,10 +686,10 @@ def store(p: dict, project: "str | None" = None, origin: "list | None" = None, h
     except hm_api.ApiError as e:
         if e.status == 422:
             return f"not stored: refused, {e.body.get('reason') or e.message}"
-        offline.record_failure("capture", str(e), kept)
+        offline.record_failure("capture", str(e), kept, url=getattr(e, "url", ""))
         return f"error: {e}"
     except hm_api.NetworkError as e:
-        offline.record_failure("capture", str(e), kept)
+        offline.record_failure("capture", str(e), kept, url=getattr(e, "url", ""))
         return f"error: {e}"
 
 

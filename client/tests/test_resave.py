@@ -15,9 +15,10 @@ os.environ["ANYMEM_CACHE_DIR"] = tempfile.mkdtemp()
 os.environ["ANYMEM_CONFIG_DIR"] = tempfile.mkdtemp()
 os.environ["ANYMEM_URL"] = "https://one.example"
 os.environ["ANYMEM_TOKEN"] = "test"
-from hm import api, offline  # noqa: E402
+from hm import api, config, offline  # noqa: E402
 from hm.commands import resave  # noqa: E402
 
+real_request = api.request
 failures = []
 
 
@@ -85,19 +86,54 @@ check("the kept captures are the ones still failing, and the exit is 1", rc == 1
 offline.rewrite([])
 check("rewrite with nothing removes the file", offline.failures() == [])
 
-offline.record_failure("capture", "x", {"name": "w1", "content": "---\nname: w1\n---\nb"})
+offline.record_failure("capture", "x", {"name": "w1", "content": "---\nname: w1\n---\nb"}, url="https://one.example")
 os.environ["ANYMEM_URL"] = "https://two.example"
 sent.clear()
 api.request = good
 rc, out, err = run()
 check("a save meant for another Worker is held, not sent", rc == 1 and sent == [] and "held: w1" in err and len(offline.failures()) == 1)
-os.environ["ANYMEM_URL"] = "https://one.example"
+os.environ["ANYMEM_URL"] = "https://ONE.example/"
 rc, out, _ = run()
-check("it is sent once that Worker is configured again", rc == 0 and len(sent) == 1 and offline.failures() == [])
+check("it is sent once that Worker is configured again, however its host is written", rc == 0 and len(sent) == 1 and offline.failures() == [])
 offline.rewrite([{"ts": 1, "kind": "capture", "reason": "x", "payload": {"name": "old", "content": "b"}}])
 os.environ["ANYMEM_URL"] = "https://two.example"
 rc, out, _ = run()
 check("a record from an earlier release, with no address, is still sent", rc == 0 and len(sent) == 2)
+os.environ["ANYMEM_URL"] = "https://one.example"
+
+check("an address that cannot be read matches nothing", not offline.same_worker("https://one.example", "https://[bad"))
+# the settings change while the resave runs: every save still goes to the Worker that was checked
+offline.clear()
+for n in ("s1", "s2"):
+    offline.record_failure("capture", "x", {"name": n, "content": n}, url="https://one.example")
+went = []
+
+
+def moving(method, path, body=None, timeout=30, settings=None):
+    went.append((settings or config.load()).url)
+    os.environ["ANYMEM_URL"] = "https://two.example"
+    return {"ok": True}
+
+
+api.request = moving
+run()
+check("a change of address during the run moves no save", went == ["https://one.example"] * 2)
+os.environ["ANYMEM_URL"] = "https://one.example"
+
+
+# a refused login can change the configured address before the failure is recorded: the error names the one that was used
+def refused_login(*a, **k):
+    os.environ["ANYMEM_URL"] = "https://two.example"
+    raise api.ApiError(401, "bad token")
+
+
+real_bytes, api.request_bytes = api.request_bytes, refused_login
+try:
+    real_request("POST", "/capture", {"content": "x"})
+    check("the refused login raises", False)
+except api.ApiError as e:
+    check("a failed request names the Worker it was sent to", e.url == "https://one.example")
+api.request_bytes = real_bytes
 os.environ["ANYMEM_URL"] = "https://one.example"
 
 

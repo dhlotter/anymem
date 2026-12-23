@@ -17,6 +17,7 @@ import os
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import cache_file, config
 
@@ -27,22 +28,23 @@ def path():
     return config.cache_dir() / "failed.jsonl"
 
 
-def worker_url() -> str:
-    """The Worker a save is for right now, or "" when there is no usable address. Never raises."""
+def same_worker(a: str, b: str) -> bool:
+    """True when two addresses name the same Worker. The case of the host does not matter, the case of a path does."""
+    def parts(url):
+        p = urlsplit(url)
+        return p.scheme.lower(), p.netloc.lower(), p.path.rstrip("/")
     try:
-        url = config.load().url
-        return url if url and not config.url_problem(url) else ""
-    except Exception:
-        return ""
+        return parts(a) == parts(b)
+    except ValueError:  # an address that cannot be read is no match, and the save is held
+        return False
 
 
-def record_failure(kind: str, reason: str, payload: dict | None = None) -> None:
-    """Append one failure. Never raises: recording a failure must not itself break a hook."""
+def record_failure(kind: str, reason: str, payload: dict | None = None, url: str = "") -> None:
+    """Append one failure. `url` is the Worker the save was sent to. Never raises: recording a failure must not itself break a hook."""
     try:
         p = path()
         cache_file.private_dir(p.parent)
         rec = {"ts": int(time.time()), "kind": kind, "reason": str(reason)[:300], "payload": payload or {}}
-        url = worker_url()
         if url:
             rec["url"] = url  # resave only sends a save back to the Worker it was meant for
         line = json.dumps(rec, ensure_ascii=False) + "\n"
