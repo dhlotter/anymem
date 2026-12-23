@@ -527,3 +527,15 @@ test("a clear with a limit of zero blanks nothing", async () => {
   assert.deepEqual(await clearIneligible(app.env, { now: () => app.clock.t, limit: 0 }), []);
   assert.match((await row(app, card)).body, /12 kilos/);
 });
+
+test("recall by subject hides a shared card that itself belongs only to a private subject", async () => {
+  const app = await createApp({ env: ON });
+  const closed = await device(app, { allowPrivate: false });
+  const secret = await addSubject(app, { slug: "secret", scope: "private" });
+  const card = await addSubject(app, { slug: "pip", kind: "pet", name: "Pip" });
+  const found = async (d) => (await app.call("/recall?subject=pip", { token: d?.token })).status;
+  assert.equal(await found(closed), 200);
+  await about(app, card, secret);
+  assert.equal(await found(closed), 404);
+  assert.equal(await found(), 200);
+});

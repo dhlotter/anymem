@@ -228,9 +228,9 @@ const subjectOf = (row) => {
   return { id: row.id, slug: row.slug, name: nameOf(row), kind: row.kind, brief: (notesLine(fields) + row.body.trim()).trim(), fields };
 };
 
-// A subject card as a row: the subject and its card memory. For a device the private rule decides which cards it may see.
+// A subject card as a row: the subject and its card memory. For a device the private rule decides which cards it may see. It is asked about m.id, because the rule has an s of its own.
 const CARD = "SELECT s.id, s.slug, s.kind, s.fields, m.description, m.body FROM subjects s JOIN memories m ON m.id = s.id WHERE m.deleted_at IS NULL";
-const visibleCards = (actor) => (mayBeRestricted(actor) ? { sql: ` AND NOT ${hiddenWhere("s.id")}`, args: [actor.id] } : { sql: "", args: [] });
+const visibleCards = (actor) => (mayBeRestricted(actor) ? { sql: ` AND NOT ${hiddenWhere("m.id")}`, args: [actor.id] } : { sql: "", args: [] });
 
 /** The cards of the active or stale subjects the given memories are about, one row per about link. One query. */
 async function cardRowsFor(db, ids, actor) {
