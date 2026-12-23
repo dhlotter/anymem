@@ -148,7 +148,7 @@ test("an admin token, a browser login and a device with allow_private 1 get the 
   }
 });
 
-test("each wired read costs a device one query more than the admin token and does not grow with the rows", async () => {
+test("each wired read costs a device a fixed one or two queries more than the admin token and does not grow with the rows", async () => {
   const { app, w, closed } = await world();
   const real = app.env.DB;
   let queries = 0;
@@ -161,7 +161,8 @@ test("each wired read costs a device one query more than the admin token and doe
   // What a device costs over the admin token on a route that does not use the rule: its token lookup.
   const overhead = (await cost("/count", closed)) - (await cost("/count"));
   // The list pages past hidden rows inside its own query, so it costs a device nothing extra.
-  const paths = [[`/entry?id=${w.plain}`, 1], [`/history?id=${w.plain}`, 1], [`/links?id=${w.cottage}`, 1], ["/list?n=50", 0]];
+  // One memory's text is read between two checks, so a clear that commits meanwhile cannot let the old text through.
+  const paths = [[`/entry?id=${w.plain}`, 2], [`/history?id=${w.plain}`, 2], [`/links?id=${w.cottage}`, 1], ["/list?n=50", 0]];
   for (const [path, extra] of paths) assert.equal((await cost(path, closed)) - (await cost(path)), overhead + extra, path);
   for (let i = 0; i < 30; i++) await app.call("/capture", { method: "POST", body: { content: `Extra note number ${i} about nothing` } });
   for (const [path, extra] of paths) assert.equal((await cost(path, closed)) - (await cost(path)), overhead + extra, `${path} with more rows`);

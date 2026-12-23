@@ -16,6 +16,7 @@ import { createStore, FTS_INSERT } from "../memory/store.js";
 import { vectorIdFits } from "../search/chunk.js";
 import { indexMemories } from "../search/indexer.js";
 import { withBrief } from "./brief.js";
+import { IN_PRIVATE } from "./private.js";
 
 /** The stale_reason of a subject whose brief was blanked because the members it came from changed. */
 export const CLEARED = "members_changed";
@@ -35,9 +36,6 @@ export const DROP_BUILT_TEXT_SQL = `DELETE FROM memory_versions WHERE memory_id 
   AND json_extract(snapshot, '$.updated_at') >= (SELECT MIN(created_at) FROM links WHERE source_id = memory_versions.memory_id AND link_type = 'derived_from')`;
 // The ids of the vectors the model's questions about a card have, read with the card.
 const QUESTION_VECTORS = (c) => `(SELECT json_group_array(k.vector_id) FROM memory_keys k WHERE k.memory_id = ${c} AND k.key_type = 'question' AND k.vector_id IS NOT NULL)`;
-
-// A memory (alias) that has an about link to a private subject.
-const IN_PRIVATE = (m) => `EXISTS (SELECT 1 FROM links x JOIN subjects p ON p.id = x.target_id WHERE x.source_id = ${m} AND x.link_type = 'about' AND p.scope = 'private')`;
 
 /** The audit row of one system action on a subject. The script column keeps letters, digits and . : - only, so the check names use dots. */
 export function auditRow(now, { route, ok, how, ids, started }) {

@@ -21,9 +21,11 @@ const ABOUT = (col, cond) => `EXISTS (SELECT 1 FROM links l JOIN subjects s ON s
 // A shared subject only un-hides a member that also belongs to a private one while it is in use: active or stale, its card neither pending nor
 // trashed. A retired or trashed shared subject keeps its links as history, and a link nobody can see must not be the thing that makes a private member readable.
 const SHARES = (t) => `${t}.scope <> 'private' AND ${t}.status IN ('active', 'stale') AND NOT EXISTS (SELECT 1 FROM memories sc WHERE sc.id = ${t}.id AND (sc.status = 'pending' OR sc.deleted_at IS NOT NULL))`;
+/** SQL that is true for a memory (the column that holds its id) a shared brief may not use: a member of a private subject, or the card of one. */
+export const IN_PRIVATE = (id) => `(EXISTS (SELECT 1 FROM links x JOIN subjects p ON p.id = x.target_id WHERE x.source_id = ${id} AND x.link_type = 'about' AND p.scope = 'private') OR EXISTS (SELECT 1 FROM subjects o WHERE o.id = ${id} AND o.scope = 'private'))`;
 // A shared card whose brief cites a member of a private subject. The clear that removes such a brief comes after the link in some paths and can
 // fail, so the card, its history and its search text are hidden from the moment the link exists until the brief is gone.
-const CITES_PRIVATE = (t) => `EXISTS (SELECT 1 FROM links d JOIN links x ON x.source_id = d.target_id AND x.link_type = 'about' JOIN subjects p ON p.id = x.target_id WHERE d.source_id = ${t}.id AND d.link_type = 'derived_from' AND p.scope = 'private')`;
+const CITES_PRIVATE = (t) => `EXISTS (SELECT 1 FROM links d WHERE d.source_id = ${t}.id AND d.link_type = 'derived_from' AND ${IN_PRIVATE("d.target_id")})`;
 const HIDDEN_FOR = (col) => `NOT ${SEES_PRIVATE_SQL} AND (EXISTS (SELECT 1 FROM subjects c WHERE c.id = ${col} AND (c.scope = 'private' OR ${PROPOSAL("c")} OR ${CITES_PRIVATE("c")})) OR (${ABOUT(col, "s.scope = 'private'")} AND NOT ${ABOUT(col, SHARES("s"))}))`;
 const HIDDEN_SQL = `SELECT j.value AS id FROM json_each(?) j WHERE ${HIDDEN_FOR("j.value")}`;
 
@@ -56,6 +58,16 @@ export async function hiddenIds(db, ids, actor) {
 /** @returns {Promise<boolean>} */
 export async function canSee(db, id, actor) {
   return !(await hiddenIds(db, [id], actor)).has(id);
+}
+
+/**
+ * What read returns, or null when the actor may not see the id. It is asked before and after the read: a card that is hidden until its brief is
+ * cleared becomes visible the moment the clear commits, and a text that was read just before that must not pass on the later answer.
+ */
+export async function readVisible(db, id, actor, read) {
+  if (!(await canSee(db, id, actor))) return null;
+  const found = await read();
+  return found && (await canSee(db, id, actor)) ? found : null;
 }
 
 /** The rows the actor may see, in their order. idOf says where a row keeps the memory id. */
