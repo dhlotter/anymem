@@ -121,6 +121,36 @@ test("a clear that loses a race to a rebuild that no longer cites the memory lea
   assert.doesNotMatch(body, /12 kilos/);
 });
 
+test("a nightly clear leaves a brief alone when the memory it cites came back just before the write", async () => {
+  const { app, card, ids } = await builtCard();
+  const { clearIneligible } = await import("../subjects/clear.js");
+  const trash = (at) => app.env.DB.prepare("UPDATE memories SET deleted_at = ? WHERE id = ?").bind(at, ids[0]).run();
+  await trash(app.clock.t);
+  const race = duringClear(app, () => trash(null));
+  assert.deepEqual(await clearIneligible(app.env, { now: () => app.clock.t }), []);
+  assert.equal(race.ran, 1);
+  assert.match((await row(app, card)).body, /12 kilos/);
+});
+
+test("a nightly clear that loses a race finds its card again, also when another card has taken its place in the limit", async () => {
+  const { app, card, ids } = await builtCard();
+  const { clearIneligible } = await import("../subjects/clear.js");
+  const other = await addSubject(app, { slug: "other", brief: "Pip weighs 12 kilos." });
+  // The scan goes by id, so the card that sorts last is the one a newcomer can push out of the limit.
+  const [first, last] = [card, other].sort();
+  const cite = (id) => app.env.DB.prepare("INSERT INTO links (source_id, target_id, link_type, created_at, made_by) VALUES (?, ?, 'derived_from', 1, 'system')").bind(id, ids[0]).run();
+  await app.env.DB.prepare("DELETE FROM links WHERE link_type = 'derived_from'").run();
+  await cite(last);
+  await app.env.DB.prepare("UPDATE memories SET deleted_at = 1 WHERE id = ?").bind(ids[0]).run();
+  const race = duringClear(app, async () => {
+    await storeOf(app).append(last, "One more line.");
+    await cite(first);
+  });
+  assert.deepEqual(await clearIneligible(app.env, { now: () => app.clock.t, limit: 1 }), [last]);
+  assert.equal(race.ran, 1);
+  assert.doesNotMatch((await row(app, last)).body, /12 kilos/);
+});
+
 test("a write that read the card before a rebuild is refused, so it cannot bring the old text back", async () => {
   const { app, card, ids } = await builtCard();
   await storeOf(app).unlink(ids[0], card, "about");
