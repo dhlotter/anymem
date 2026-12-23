@@ -176,9 +176,10 @@ async function buildOne(env, { now, store }, subject, shown) {
           .bind(JSON.stringify(cited), card),
         env.DB.prepare(DROP_BUILT_TEXT_SQL).bind(card),
         env.DB.prepare("DELETE FROM links WHERE source_id = ? AND link_type = 'derived_from'").bind(card),
+        // The links carry the card's own revision and not the clock, because DROP_BUILT_TEXT_SQL compares the two, and a build that wrote the same text again leaves the revision where it was.
         env.DB
-          .prepare("INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence) SELECT ?, id, 'derived_from', ?, 'system', NULL FROM memories WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))")
-          .bind(card, at, JSON.stringify(cited)),
+          .prepare("INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence) SELECT ?, id, 'derived_from', (SELECT updated_at FROM memories WHERE id = ?), 'system', NULL FROM memories WHERE deleted_at IS NULL AND id IN (SELECT value FROM json_each(?))")
+          .bind(card, card, JSON.stringify(cited)),
         env.DB.prepare("UPDATE subjects SET stale_reason = '', built_at = ?, member_hash = ?, updated_at = CASE WHEN status <> 'active' THEN ? ELSE updated_at END, status = 'active' WHERE id = ? AND status IN ('active', 'stale')").bind(at, hash, at, card),
         auditStatement(env.DB, auditRow(now, { route: "brief.build", ok: true, how: `model.lines:${lines.length}`, ids: [card, ...cited], started })),
       ],

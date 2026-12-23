@@ -27,7 +27,7 @@ export const CLEAR_COST = 2;
  * SQL that deletes the versions of a card written since its brief was built (bind the card id): the built text, and any edit made on
  * top of it. Run it in the batch that replaces the brief, before the derived_from links go: the links are the only way a later clear
  * finds the card, so text left in the history would stay readable after its memory is forgotten or made private, and an undo could bring
- * it back. The links carry the time of the build, so what a person wrote before it stays, however many builds follow.
+ * it back. The links carry the revision of the card that the build wrote, so what a person wrote before it stays, however many builds follow.
  */
 export const DROP_BUILT_TEXT_SQL = `DELETE FROM memory_versions WHERE memory_id = ? 
   AND json_extract(snapshot, '$.updated_at') >= (SELECT MIN(created_at) FROM links WHERE source_id = memory_versions.memory_id AND link_type = 'derived_from')`;
@@ -53,7 +53,7 @@ export function auditRow(now, { route, ok, how, ids, started }) {
 }
 
 /**
- * Blank one card in one batch. No ifUpdatedAt: a privacy clear must not lose to an edit that landed a moment before.
+ * Blank one card in one batch. No ifUpdatedAt, and the caller tries again after a lost race: a privacy clear must not lose to an edit that landed a moment before.
  * @returns {Promise<void>}
  */
 async function blank(env, { now, store }, card, why, ids) {
@@ -106,7 +106,8 @@ async function clearCards(env, cards, { now, ctx, why, ids = [], room = () => tr
   for (const card of cards) {
     if (!room()) break;
     try {
-      await blank(env, { now, store }, card, why, ids);
+      const once = () => blank(env, { now, store }, card, why, ids);
+      await once().catch((err) => (err?.code === "lost_race" ? once() : Promise.reject(err)));
       done.push(card.id);
       // The vectors of the questions are not in the key rows any more, so nothing else would ever delete them.
       const vectors = JSON.parse(card.qvec ?? "[]").filter((v) => typeof v === "string" && vectorIdFits(v));

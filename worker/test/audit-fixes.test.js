@@ -59,6 +59,38 @@ test("a rebuild leaves no version with the text of the brief before it, so a lat
   assert.doesNotMatch((await row(app, card)).body, /12 kilos/);
 });
 
+test("a build that writes the same text again does not make the history forget which text was built", async () => {
+  const { app, card, ids } = await builtCard();
+  // The member changes and its line does not, so the brief is built again and the card stays as it is.
+  await post(app, "/update", { id: ids[1], content: "---\nname: pip-1\ndescription: a new description\n---\n\nPip is a beagle." });
+  assert.equal((await build(app)).built, 1);
+  app.clock.t += DAY;
+  await storeOf(app).unlink(ids[0], card, "about");
+  assert.equal((await build(app)).built, 1);
+  assert.equal(await historyHolds(app, card, /12 kilos/), false);
+});
+
+test("a clear that loses a race is tried again, so the text goes with the forget", async () => {
+  const { app, card, ids } = await builtCard();
+  const { prepare, batch } = app.env.DB;
+  let armed = false, lost = 0;
+  app.env.DB.prepare = (sql) => {
+    if (/DELETE FROM memory_keys WHERE memory_id = \? AND key_type = 'question'/.test(sql) && !lost) armed = true;
+    return prepare.call(app.env.DB, sql);
+  };
+  app.env.DB.batch = async (list) => {
+    if (armed && list.length > 5) {
+      armed = false;
+      lost++;
+      throw new Error("NOT NULL constraint failed: memories.updated_at");
+    }
+    return batch.call(app.env.DB, list);
+  };
+  assert.equal((await post(app, "/forget", { id: ids[0] })).status, 200);
+  assert.equal(lost, 1);
+  assert.doesNotMatch((await row(app, card)).body, /12 kilos/);
+});
+
 test("a write that read the card before a rebuild is refused, so it cannot bring the old text back", async () => {
   const { app, card, ids } = await builtCard();
   await storeOf(app).unlink(ids[0], card, "about");
@@ -194,6 +226,13 @@ test("a member is hidden after every single batch of a restore, also of the last
   assert.deepEqual(seen.filter((h) => !h), []);
 });
 
+test("two subjects with one id are refused, so the row that was checked is the row that is stored", async () => {
+  const app = await createApp();
+  const res = await importing(app, { entries: [mk("card")], subjects: [sub("card", "pip"), sub("card", "pip-two", { scope: "shared" })] });
+  assert.equal(res.status, 400);
+  assert.equal((await rows(app, "SELECT id FROM memories")).length, 0);
+});
+
 test("a slug that is taken while the restore runs refuses it, and the card is not stored", async () => {
   const app = await createApp();
   let batches = 0;
@@ -319,5 +358,31 @@ test("when the private subjects cannot be read nothing is saved, and a store wit
     app.env.DB.prepare = prepare;
     const stored = (await rows(app, "SELECT id FROM memories WHERE content LIKE '%strict diet%'")).length;
     assert.deepEqual([res.status, stored], scope === "private" ? [503, 0] : [res.status, 1], scope);
+  }
+});
+
+test("a private subject that turns shared while the memory is saved does not make it readable", async () => {
+  const app = await createApp({ env: ON });
+  scriptModel(app.env.AI, { ...QUIET });
+  const closed = await device(app, { allowPrivate: false });
+  const pip = await addSubject(app, { slug: "pip", kind: "pet", name: "Pip", scope: "private" });
+  const rex = await addSubject(app, { slug: "rex", kind: "pet", name: "Rex", scope: "private" });
+  for (const turned of [pip, rex]) {
+    await app.env.DB.prepare("UPDATE subjects SET scope = 'private'").run();
+    const { prepare, batch } = app.env.DB;
+    let storing = false, turnedNow = false;
+    app.env.DB.prepare = (sql) => ((storing ||= /^INSERT INTO memories/.test(sql)), prepare.call(app.env.DB, sql));
+    app.env.DB.batch = async (list) => {
+      if (storing && !turnedNow) {
+        turnedNow = true;
+        await prepare.call(app.env.DB, "UPDATE subjects SET scope = 'shared' WHERE id = ?").bind(turned).run();
+      }
+      return batch.call(app.env.DB, list);
+    };
+    const { json } = await put(app, `Pip and Rex share a vet, note ${turned}.`);
+    app.env.DB.prepare = prepare;
+    app.env.DB.batch = batch;
+    assert.equal(turnedNow, true);
+    assert.equal(await status(app, json.id, closed), 404);
   }
 });

@@ -302,16 +302,16 @@ def reader(fmt: str):
 
 
 SPEAKER_RE = re.compile(r"^([ \t]*)(USER|ASSISTANT):", re.M)
-PASTED_REPLY_RE = re.compile(r"\s*^[ \t]*ASSISTANT:[ \t]*", re.M)
 
 
 def quote_speakers(who: str, text: str) -> str:
-    """A speaker label inside a message (a quoted page or log) must not pass as something the person said. In a reply it gets a "> ". In the
-    person's own message a pasted ASSISTANT: line ends their words, so what follows counts as the assistant's, and a later USER: does not start them again."""
-    if who != "USER":
-        return SPEAKER_RE.sub(r"\1> \2:", text)
-    own, *pasted = PASTED_REPLY_RE.split(text)
-    return "\n\nASSISTANT: ".join(SPEAKER_RE.sub(r"\1> \2:", part) for part in (own, *pasted))
+    """A speaker label inside a message (a quoted page or log) must not pass as something the person said, so it gets a "> ". In the person's
+    own message their words end at the first one, and the rest is written as the assistant's, which the fact checks do not read."""
+    first = SPEAKER_RE.search(text)
+    if not first:
+        return text
+    own, quoted = text[:first.start()].rstrip(), SPEAKER_RE.sub(r"\1> \2:", text[first.start():])
+    return f"{own}\n\nASSISTANT: {quoted}" if who == "USER" else SPEAKER_RE.sub(r"\1> \2:", text)
 
 
 def build_text(turns: list) -> tuple:

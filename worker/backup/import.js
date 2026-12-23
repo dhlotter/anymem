@@ -138,7 +138,7 @@ function jsonColumn(value, fallback, isArray) {
   if (typeof value !== "string") return null;
   try {
     const parsed = JSON.parse(value);
-    return Array.isArray(parsed) === isArray && parsed !== null && typeof parsed === "object" ? value : null;
+    return Array.isArray(parsed) === isArray && (!isArray || parsed.every((t) => typeof t === "string")) && parsed !== null && typeof parsed === "object" ? value : null;
   } catch {
     return null;
   }
@@ -264,6 +264,9 @@ export async function importV2(env, body, { offset, limit }, memoryIds, { now = 
   checkChild(lists.versions, "versions", { seq: "number", snapshot: "string", reason: "string", created_at: "number" });
   checkChild(lists.questions, "questions", { position: "number", text: "string", created_at: "number" });
   checkLinks(lists.links, lists.link_rejections);
+  // Of two rows with one id, one was checked and the other could be the one that is stored.
+  const subjectIds = lists.subjects.map((s) => s?.id).filter((id) => typeof id === "string");
+  if (new Set(subjectIds).size !== subjectIds.length) throw badRequest("Two subjects have the same id.");
   // A backup from a newer schema may hold rows this store cannot take, such as a subject kind it does not know. A dropped private
   // subject row would leave its card and members readable by every device, so the whole import is refused before anything is written.
   if (Number.isInteger(body.schema_version)) {

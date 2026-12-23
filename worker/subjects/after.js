@@ -53,18 +53,20 @@ const assignStatements = (env, ts, id, l, sharedOnly) => [
  * fails the write is refused with 503, because it could store private text in the open. A store without private subjects has nothing to hide, so there the write goes on.
  * @param {{DB: any}} env
  * @param {{id: string, content: string, name?: string, neighbours?: {id: string, similarity: number}[], actor?: {kind: string, id: string}, origin?: string, now: () => number, counters: {bump: (name: string, n?: number) => void}}} f id is the id the memory will have
- * @returns {Promise<any[]>}
+ * @returns {Promise<{statements: any[], links: number}>}
  */
 export async function privateLinkStatements(env, { id, content, name, neighbours, actor, origin, now, counters }) {
-  if (!autoOn(env)) return [];
+  if (!autoOn(env)) return { statements: [], links: 0 };
   try {
     const { links, private_ids } = await assignMemory(env, { id, content, name, neighbours, origin, actor });
-    return links.filter((l) => private_ids.includes(l.subject_id)).flatMap((l) => assignStatements(env, now(), id, l));
+    const hiding = links.filter((l) => private_ids.includes(l.subject_id));
+    // A subject that turned shared since the read above would make the memory readable, so its link goes again in the same batch.
+    return { statements: [...hiding.flatMap((l) => assignStatements(env, now(), id, l)), ...hiding.map((l) => env.DB.prepare(SHED_SHARED_SQL).bind(id, "about", l.subject_id, id))], links: hiding.length };
   } catch {
     counters.bump("subjects.failed");
     console.error("private subject match failed");
     const none = await env.DB.prepare("SELECT NOT EXISTS (SELECT 1 FROM subjects WHERE scope = 'private') AS none").first().then((r) => r?.none === 1, () => false);
-    if (none) return [];
+    if (none) return { statements: [], links: 0 };
     throw new HttpError(503, "subjects_unavailable", "The subjects could not be read, so nothing was saved. Try again.");
   }
 }

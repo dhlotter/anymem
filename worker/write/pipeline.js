@@ -199,7 +199,7 @@ async function run({ env, ctx, now, actorId, actorKind, memoryIds }, w, counters
   const linking = await privateLinkStatements(env, { id, now, counters, ...subjectInput });
   const entry = await store.create(
     { ...parsed, id, origin: w.origin, harness: w.harness, session: w.session, probation_until: isCapture ? now() + PROBATION_MS : null },
-    { unlessLiveDuplicate: !allowDuplicate, extra: [...linking, ...inherit] },
+    { unlessLiveDuplicate: !allowDuplicate, extra: [...linking.statements, ...inherit] },
   );
   if (!entry) {
     // A racing write of the same text landed between the check and the insert.
@@ -208,7 +208,7 @@ async function run({ env, ctx, now, actorId, actorKind, memoryIds }, w, counters
   }
   memoryIds.push(entry.id);
   counters.bump("capture.accepted");
-  if (linking.length) counters.bump("subjects.assigned", linking.length / 2); // a link and its audit row each
+  if (linking.links) counters.bump("subjects.assigned", linking.links);
 
   const body = { ok: true, id: entry.id, status: entry.status, tags: entry.tags };
   if (top && top.similarity >= WARN_SIMILARITY) {
