@@ -334,7 +334,6 @@ test("a subject goes in only with its card memory, a taken slug is skipped, and 
     sub("m2", "pip"),
     sub("ghost", "ghost"),
     sub("m3", "cottage", { kind: "house" }),
-    sub("m4", "alpha", { scope: "secret" }),
     sub("m5", "beta", { fields: "[1]" }),
     sub("m6", "gamma", { aliases: "{}" }),
     sub("m7", "delta", { fields: { species: "dog" } }),
@@ -345,7 +344,7 @@ test("a subject goes in only with its card memory, a taken slug is skipped, and 
   assert.equal(reply.subjects, 2, "pip and the one with the defaults");
   assert.deepEqual((await rows(app, "SELECT id, slug FROM subjects ORDER BY id")).map((r) => ({ ...r })), [{ id: "m1", slug: "pip" }, { id: "m8", slug: "plain" }]);
   assert.deepEqual((await rows(app, "SELECT scope, fields, aliases FROM subjects WHERE id = 'm8'")).map((r) => ({ ...r })), [{ scope: "shared", fields: "{}", aliases: "[]" }]);
-  assert.deepEqual(reply.errors.map((e) => e.id), ["m3", "m4", "m5", "m6", "m7"], "the ghost card is dropped quietly, the malformed rows are reported");
+  assert.deepEqual(reply.errors.map((e) => e.id), ["m3", "m5", "m6", "m7"], "the ghost card is dropped quietly, the malformed rows are reported");
   assert.equal((await restore(app, { format: 2, entries, subjects }))[0].subjects, 0, "the same document twice adds nothing");
 });
 

@@ -3,7 +3,7 @@
 // the trash time and the content come back exactly. Search keys are not imported. After the last page call /admin/reindex.
 // The links, the link rejections and the devices go in with the page that reaches the end of the entries list. What hides a memory from a
 // closed device does not wait for that page: the cards of private subjects go in before any other memory, each with its subject row, and
-// a memory goes in with its links to private subjects, in one batch. So a restore that is halfway, or that stopped, shows nothing.
+// a memory goes in with its links to private subjects, in one batch. So a restore that is halfway, or that stopped, shows no private memory.
 import { badRequest, conflict, HttpError } from "../http.js";
 import { FTS_INSERT } from "../memory/store.js";
 import { memoryIdFits } from "../search/chunk.js";
@@ -144,8 +144,8 @@ function jsonColumn(value, fallback, isArray) {
   }
 }
 
-/** The statement that adds one subject when its card memory is in the store, or null when the row is malformed. */
-function subjectStatement(db, s) {
+/** The statement that adds one subject when its card memory is in the store, or null when the row is malformed. With strict, a row that is in the way is an error and not a skip. */
+function subjectStatement(db, s, strict = false) {
   const id = typeof s?.id === "string" ? s.id : null;
   const scope = s?.scope ?? "shared";
   const fields = jsonColumn(s?.fields, "{}", false);
@@ -157,7 +157,7 @@ function subjectStatement(db, s) {
   const briefOk = typeof memberHash === "string" && memberHash.length <= MAX_HASH_CHARS && typeof staleReason === "string" && staleReason.length <= MAX_REASON_CHARS && (builtAt === null || isTime(builtAt));
   if (!id || typeof s.slug !== "string" || !s.slug || !SUBJECT_KINDS.includes(s.kind) || !SUBJECT_STATUSES.includes(s.status) || !["shared", "private"].includes(scope) || fields === null || aliases === null || !briefOk || !isTime(s.created_at) || !isTime(s.updated_at)) return null;
   return db
-    .prepare("INSERT OR IGNORE INTO subjects (id, slug, kind, status, scope, fields, aliases, created_at, updated_at, member_hash, built_at, stale_reason) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM memories WHERE id = ?)")
+    .prepare(`INSERT ${strict ? "" : "OR IGNORE "}INTO subjects (id, slug, kind, status, scope, fields, aliases, created_at, updated_at, member_hash, built_at, stale_reason) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM memories WHERE id = ?)`)
     .bind(id, s.slug, s.kind, s.status, scope, fields, aliases, s.created_at, s.updated_at, memberHash, builtAt, staleReason, id);
 }
 
@@ -176,14 +176,18 @@ async function importSubjects(db, subjects, errors) {
   return addThenShed(db, statements);
 }
 
+/** True for a subject whose row hides its card from a closed device: a private one, a proposal, or a scope this Worker cannot read. */
+const hides = (s, card) => (s?.scope ?? "shared") !== "shared" || s?.status === "proposed" || card?.status === "pending";
+
 /**
- * The private subjects of the document that the store does not have yet, each with the entry of its card (null when the card is in the store).
- * A private subject that cannot be stored would leave its card and members readable by every device, so any problem refuses the whole
- * import with 409 private_subject, before anything is written.
+ * The hidden subjects of the document that the store does not have yet, each with the entry of its card (null when the card is in the store).
+ * One that cannot be stored would leave its card (and the members of a private one) readable by every device, so any problem refuses the
+ * whole import with 409 private_subject, before anything is written.
  * @returns {Promise<{subject: any, entry: any}[]>}
  */
 async function planPrivate(db, subjects, entries) {
-  const rows = subjects.filter((s) => s?.scope === "private");
+  const entryOf = new Map(entries.map((e) => [e?.id, e]));
+  const rows = subjects.filter((s) => hides(s, entryOf.get(s?.id)));
   if (!rows.length) return [];
   const [have, slugs, cards] = await db.batch([
     db.prepare("SELECT id FROM subjects WHERE id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(rows.map((s) => s.id ?? ""))),
@@ -193,8 +197,7 @@ async function planPrivate(db, subjects, entries) {
   const stored = new Set(have.results.map((r) => r.id));
   const taken = new Set(slugs.results.map((r) => r.slug));
   const present = new Set(cards.results.map((r) => r.id));
-  const entryOf = new Map(entries.map((e) => [e?.id, e]));
-  const refuse = (s, why) => conflict(`The private subject ${String(s.slug ?? s.id).slice(0, 64)} cannot be restored: ${why}. Nothing was written, because its memories would be readable by every device. Correct the document, or take the subject and its memories out of it, and retry.`, "private_subject");
+  const refuse = (s, why) => conflict(`The private or proposed subject ${String(s.slug ?? s.id).slice(0, 64)} cannot be restored: ${why}. Nothing was written, because its text would be readable by every device. Correct the document, or take the subject and its memories out of it, and retry.`, "private_subject");
   const plan = [];
   for (const s of rows) {
     if (stored.has(s.id)) continue; // the store's own row is newer and stays, private or not
@@ -280,7 +283,7 @@ export async function importV2(env, body, { offset, limit }, memoryIds, { now = 
 
   const subjectOf = new Map(lists.subjects.map((s) => [s?.id, s]));
   const { results: hidden } = await db.prepare("SELECT id FROM subjects WHERE scope = 'private'").all();
-  const privateIds = new Set([...hidden, ...plan.map((p) => p.subject)].map((s) => s.id));
+  const privateIds = new Set([...hidden, ...plan.map((p) => p.subject).filter((s) => s.scope === "private")].map((s) => s.id));
   const privateLinksOf = groupBy(lists.links.filter((l) => l.link_type === "about" && privateIds.has(l.target_id)), "source_id");
 
   let links = 0;
@@ -290,12 +293,12 @@ export async function importV2(env, body, { offset, limit }, memoryIds, { now = 
   const note = (entry, err) => {
     if (errors.length < MAX_ERRORS) errors.push({ id: typeof entry?.id === "string" ? entry.id.slice(0, 64) : null, error: err instanceof HttpError ? err.message : `The entry could not be stored (${String(err?.message ?? err).slice(0, 120)}).` });
   };
-  const store = async (entry) => {
+  const store = async (entry, strict = false) => {
     const values = memoryValues(entry);
     seen.add(entry.id);
     const versions = versionsOf.get(entry.id) ?? [];
     const questions = questionsOf.get(entry.id) ?? [];
-    const row = subjectOf.has(entry.id) ? subjectStatement(db, subjectOf.get(entry.id)) : null;
+    const row = subjectOf.has(entry.id) ? subjectStatement(db, subjectOf.get(entry.id), strict) : null;
     const linked = (privateLinksOf.get(entry.id) ?? []).map((l) => linkStatement(db, l));
     const done = await db.batch(statementsFor(db, entry, values, versions, questions, [...linked, ...(row ? [row] : [])]));
     if (row) subjects += done.at(-1).meta.changes;
@@ -305,18 +308,24 @@ export async function importV2(env, body, { offset, limit }, memoryIds, { now = 
     counts.versions += versions.length;
     counts.questions += questions.length;
   };
-  // The cards of private subjects first, wherever they are in the document. A failure here stops the import: no member is in yet.
+  // The cards of hidden subjects first, wherever they are in the document. A failure here stops the import: no member is in yet.
+  // shortcut: all of them go in with the first page, one batch each, page them when a store has hundreds of private subjects.
   const early = new Set();
   for (const { subject, entry } of plan) {
-    if (!entry) {
-      subjects += (await subjectStatement(db, subject).run()).meta.changes;
-    } else {
-      try {
-        await store(entry);
-      } catch (err) {
-        throw conflict(`The card of the private subject ${subject.slug.slice(0, 64)} could not be stored (${String(err?.message ?? err).slice(0, 120)}). The import stopped before any other memory of this page went in. Correct the document and retry.`, "private_subject");
+    try {
+      if (entry) {
+        await store(entry, true);
+        early.add(entry.id);
+      } else {
+        const added = (await subjectStatement(db, subject, true).run()).meta.changes;
+        if (!added) throw conflict("its card memory is gone");
+        subjects += added;
       }
-      early.add(entry.id);
+    } catch (err) {
+      // Only what the document or the store has wrong is a 409. A database that is busy stays a 5xx, which the restore client tries again.
+      const why = String(err?.message ?? err);
+      if (!(err instanceof HttpError) && !/constraint/i.test(why)) throw err;
+      throw conflict(`The private or proposed subject ${subject.slug.slice(0, 64)} could not be stored (${why.slice(0, 120)}). The import stopped before any other memory of this page went in. Correct the document and retry.`, "private_subject");
     }
   }
   const one = async (entry) => {

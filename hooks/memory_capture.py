@@ -302,6 +302,16 @@ def reader(fmt: str):
 
 
 SPEAKER_RE = re.compile(r"^([ \t]*)(USER|ASSISTANT):", re.M)
+PASTED_REPLY_RE = re.compile(r"\s*^[ \t]*ASSISTANT:[ \t]*", re.M)
+
+
+def quote_speakers(who: str, text: str) -> str:
+    """A speaker label inside a message (a quoted page or log) must not pass as something the person said. In a reply it gets a "> ". In the
+    person's own message a pasted ASSISTANT: line ends their words, so what follows counts as the assistant's, and a later USER: does not start them again."""
+    if who != "USER":
+        return SPEAKER_RE.sub(r"\1> \2:", text)
+    own, *pasted = PASTED_REPLY_RE.split(text)
+    return "\n\nASSISTANT: ".join(SPEAKER_RE.sub(r"\1> \2:", part) for part in (own, *pasted))
 
 
 def build_text(turns: list) -> tuple:
@@ -314,8 +324,7 @@ def build_text(turns: list) -> tuple:
             continue
         if who == "USER":
             user_chars += len(text)
-        # A speaker label inside a message (a quoted page or log) would read as a new turn, and pass as something the person said.
-        text = SPEAKER_RE.sub(r"\1> \2:", text)
+        text = quote_speakers(who, text)
         capped.append((who, text[:2500] if who == "USER" else text[:1200]))
     out, total = [], 0
     for who, text in reversed(capped):  # newest first until the cap, then restore order

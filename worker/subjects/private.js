@@ -72,12 +72,17 @@ export const DROP_PRIVATE_EVIDENCE_SQL = `DELETE FROM links WHERE target_id = ? 
 
 /**
  * SQL that gives a memory the about links of the one it replaces, when that one belongs to a private subject. Bind the new id, the old id,
- * the new id and the old id. All its about links go along, so the new memory is readable by exactly the devices that could read the old one.
+ * the new id, the old id, the new id and the old id. All its about links go along, so the new memory is readable by exactly the devices that
+ * could read the old one. When the new one also belongs to a private subject the old one did not, only the private links go along: a copied
+ * link to a shared subject would make it readable. So run it after the statements that give the new memory its own private links.
  */
 export const INHERIT_PRIVATE_SQL = `INSERT OR IGNORE INTO links (source_id, target_id, link_type, created_at, made_by, confidence)
   SELECT ?, target_id, link_type, created_at, made_by, confidence FROM links WHERE source_id = ? AND link_type = 'about'
     AND EXISTS (SELECT 1 FROM memories WHERE id = ?)
-    AND EXISTS (SELECT 1 FROM links x JOIN subjects p ON p.id = x.target_id WHERE x.source_id = ? AND x.link_type = 'about' AND p.scope = 'private')`;
+    AND EXISTS (SELECT 1 FROM links x JOIN subjects p ON p.id = x.target_id WHERE x.source_id = ? AND x.link_type = 'about' AND p.scope = 'private')
+    AND (target_id IN (SELECT id FROM subjects WHERE scope = 'private')
+      OR NOT EXISTS (SELECT 1 FROM links n JOIN subjects np ON np.id = n.target_id WHERE n.source_id = ? AND n.link_type = 'about' AND np.scope = 'private'
+        AND n.target_id NOT IN (SELECT target_id FROM links WHERE source_id = ? AND link_type = 'about')))`;
 
 /** SQL that deletes the links the system made from the members of one subject (bind its id twice) to subjects that are not private. For a subject that has just become private. */
 export const SHED_MEMBERS_SQL = `DELETE FROM links WHERE link_type = 'about' AND made_by = 'system' AND target_id <> ?

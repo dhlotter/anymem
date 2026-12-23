@@ -195,11 +195,11 @@ async function run({ env, ctx, now, actorId, actorKind, memoryIds }, w, counters
   // 9. The id is made here, because the links that hide the memory go in the batch that stores it.
   const id = crypto.randomUUID();
   const subjectInput = { content: textOf(parsed), name: parsed.name ?? "", neighbours, actor, origin: w.origin };
-  const inherit = decision.action === "replace" ? [env.DB.prepare(INHERIT_PRIVATE_SQL).bind(id, decision.oldId, id, decision.oldId)] : [];
+  const inherit = decision.action === "replace" ? [env.DB.prepare(INHERIT_PRIVATE_SQL).bind(id, decision.oldId, id, decision.oldId, id, decision.oldId)] : [];
   const linking = await privateLinkStatements(env, { id, now, counters, ...subjectInput });
   const entry = await store.create(
     { ...parsed, id, origin: w.origin, harness: w.harness, session: w.session, probation_until: isCapture ? now() + PROBATION_MS : null },
-    { unlessLiveDuplicate: !allowDuplicate, extra: [...inherit, ...linking] },
+    { unlessLiveDuplicate: !allowDuplicate, extra: [...linking, ...inherit] },
   );
   if (!entry) {
     // A racing write of the same text landed between the check and the insert.

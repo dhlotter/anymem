@@ -130,8 +130,8 @@ export function createStore(db, now = Date.now) {
 
   /**
    * Apply one change with a version row in front of it.
-   * The version number is the next free one. Two writers that read the same state both try the same number,
-   * the unique key rejects the second, and its whole batch rolls back. That is the lost race.
+   * Two writers that read the same state: the second finds that the row moved on, and its whole batch rolls back. That is the lost race.
+   * The version number alone cannot tell, because a rebuilt brief deletes the version it just wrote and so frees the number.
    * @param {string} id
    * @param {string} reason
    * @param {(cur: any, at: number) => Promise<{set?: Record<string, any>, tags?: string[]} | null>} plan
@@ -149,13 +149,14 @@ export function createStore(db, now = Date.now) {
     const at = Math.max(now(), cur.row.updated_at + 1);
     // The revision is checked again inside the batch, so a change that lands between the read and this write (a clear of a brief) is never
     // written over. A row that moved on gets a NULL updated_at, which NOT NULL refuses, and the whole batch rolls back.
-    const guard = ifUpdatedAt !== undefined ? [db.prepare("UPDATE memories SET updated_at = CASE WHEN updated_at = ? THEN updated_at ELSE NULL END WHERE id = ?").bind(ifUpdatedAt, id)] : [];
+    const guard = [db.prepare("UPDATE memories SET updated_at = CASE WHEN updated_at = ? THEN updated_at ELSE NULL END WHERE id = ?").bind(cur.row.updated_at, id)];
+    const lost = () => conflict("Another change landed first. Read the memory again and retry.", "lost_race");
     const run = async (statements) => {
       try {
         await db.batch(statements);
       } catch (err) {
-        if (/UNIQUE constraint failed: memory_versions/.test(String(err?.message))) throw conflict("Another change landed first. Read the memory again and retry.", "lost_race");
-        if (/NOT NULL constraint failed: memories\.updated_at/.test(String(err?.message))) throw conflict("The memory changed since you read it. Read it again and retry.", "stale_update");
+        if (/UNIQUE constraint failed: memory_versions/.test(String(err?.message))) throw lost();
+        if (/NOT NULL constraint failed: memories\.updated_at/.test(String(err?.message))) throw ifUpdatedAt === undefined ? lost() : conflict("The memory changed since you read it. Read it again and retry.", "stale_update");
         throw err;
       }
     };

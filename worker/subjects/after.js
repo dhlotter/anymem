@@ -1,8 +1,9 @@
 // What the write path does about subjects once the reply has gone: link the memory to the subjects it is about, record each
 // link in the audit trail, and when nothing matched and the extractor named a new subject, hand that name to the proposal step.
-// It never throws and it does nothing at all unless autoOn(env). A failure is counted and swallowed, the nightly job and
+// afterSubjects never throws and it does nothing at all unless autoOn(env). A failure is counted and swallowed, the nightly job and
 // the person's own clicks do not depend on it. A hint becomes a proposal only with SUBJECTS_PROPOSE on as well.
 import { auditStatement } from "../audit.js";
+import { HttpError } from "../http.js";
 import { assignMemory } from "./assign.js";
 import { autoOn, proposeOn } from "./auto.js";
 import { clearCiting } from "./clear.js";
@@ -48,8 +49,8 @@ const assignStatements = (env, ts, id, l, sharedOnly) => [
 
 /**
  * The links of a memory that is about to be stored to private subjects, as statements for the batch that stores it, so there is no moment
- * at which a closed device can read it. The shared links wait for afterSubjects, which sees these and adds no shared one. Never throws:
- * a failure is counted and afterSubjects tries again after the reply.
+ * at which a closed device can read it. The shared links wait for afterSubjects, which sees these and adds no shared one. When the match
+ * fails the write is refused with 503, because it could store private text in the open. A store without private subjects has nothing to hide, so there the write goes on.
  * @param {{DB: any}} env
  * @param {{id: string, content: string, name?: string, neighbours?: {id: string, similarity: number}[], actor?: {kind: string, id: string}, origin?: string, now: () => number, counters: {bump: (name: string, n?: number) => void}}} f id is the id the memory will have
  * @returns {Promise<any[]>}
@@ -62,7 +63,9 @@ export async function privateLinkStatements(env, { id, content, name, neighbours
   } catch {
     counters.bump("subjects.failed");
     console.error("private subject match failed");
-    return [];
+    const none = await env.DB.prepare("SELECT NOT EXISTS (SELECT 1 FROM subjects WHERE scope = 'private') AS none").first().then((r) => r?.none === 1, () => false);
+    if (none) return [];
+    throw new HttpError(503, "subjects_unavailable", "The subjects could not be read, so nothing was saved. Try again.");
   }
 }
 

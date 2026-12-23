@@ -327,7 +327,11 @@ class Http:
                 if e.code in (429, 500, 502, 503, 504) and n < tries - 1:
                     time.sleep(2 * (n + 1))
                     continue
-                raise RuntimeError("%s %s answered HTTP %d" % (method, path.split("?")[0], e.code)) from None
+                try:  # the Worker says what is wrong, such as which subject of a backup it refuses
+                    why = ": " + str(json.loads(e.read())["error"])
+                except (ValueError, KeyError, TypeError, OSError):
+                    why = ""
+                raise RuntimeError("%s %s answered HTTP %d%s" % (method, path.split("?")[0], e.code, why)) from None
             except (urllib.error.URLError, OSError) as e:
                 if n < tries - 1:
                     time.sleep(2 * (n + 1))

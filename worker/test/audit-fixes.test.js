@@ -59,14 +59,39 @@ test("a rebuild leaves no version with the text of the brief before it, so a lat
   assert.doesNotMatch((await row(app, card)).body, /12 kilos/);
 });
 
-test("a rebuild keeps the version a person wrote", async () => {
+test("a write that read the card before a rebuild is refused, so it cannot bring the old text back", async () => {
+  const { app, card, ids } = await builtCard();
+  await storeOf(app).unlink(ids[0], card, "about");
+  const batch = app.env.DB.batch.bind(app.env.DB);
+  let raced = false;
+  // The rebuild lands between the append's read of the card and its write.
+  app.env.DB.batch = async (list) => {
+    const out = await batch(list);
+    if (!raced) {
+      raced = true;
+      app.env.DB.batch = batch;
+      assert.equal((await build(app)).built, 1);
+    }
+    return out;
+  };
+  await assert.rejects(storeOf(app).append(card, "One more line."), { code: "lost_race" });
+  assert.equal(raced, true);
+  assert.doesNotMatch((await row(app, card)).body, /12 kilos/);
+  assert.equal(await historyHolds(app, card, /12 kilos/), false);
+});
+
+test("a rebuild keeps the version a person wrote, and so does the one after it", async () => {
   const { app, card } = await builtCard();
   await post(app, "/subject/update", { slug: "pip", brief: "My own words about Pip." });
   await post(app, "/subject/update", { slug: "pip", fields: { brief_pinned: null } });
   await about(app, await seed(app, { name: "pip-new", text: "Pip likes the garden." }), card);
   app.clock.t += DAY;
   assert.equal((await build(app)).built, 1);
+  await about(app, await seed(app, { name: "pip-newer", text: "Pip hates the rain." }), card);
+  app.clock.t += DAY;
+  assert.equal((await build(app)).built, 1);
   assert.equal(await historyHolds(app, card, /My own words/), true);
+  assert.equal(await historyHolds(app, card, /likes the garden/), false);
   await post(app, "/undo", { id: card });
   assert.match((await row(app, card)).body, /My own words/);
 });
@@ -89,6 +114,8 @@ const importing = (app, doc) => post(app, "/import", { format: 2, ...doc });
 test("a restore that cannot store a private subject is refused before anything is written", async () => {
   const cases = {
     "a taken slug": { subjects: [sub("card", "taken")] },
+    "a proposal with a taken slug": { subjects: [sub("card", "taken", { scope: "shared", status: "proposed" })] },
+    "a scope nobody knows": { subjects: [sub("card", "pip", { scope: "Private" })] },
     "a missing card": { subjects: [sub("ghost", "pip")] },
     "a bad field": { subjects: [sub("card", "pip", { fields: "[1]" })] },
     "two rows with one slug": { subjects: [sub("card", "pip"), sub("m1", "pip")] },
@@ -139,25 +166,50 @@ test("a restore cut into several documents hides a member too, when the card wen
   assert.equal(await status(app, "member", closed), 404);
 });
 
-test("a member is hidden at the moment it is stored, also when a later step of the same restore fails", async () => {
-  const app = await createApp();
-  const closed = await device(app, { allowPrivate: false });
+/** Runs step before (or after) each batch of the database. */
+function onBatch(app, { before = async () => {}, after = async () => {} }) {
   const batch = app.env.DB.batch.bind(app.env.DB);
-  let seen = 0;
   app.env.DB.batch = async (list) => {
+    await before(batch);
     const out = await batch(list);
-    const { results } = await app.env.DB.prepare("SELECT id FROM memories WHERE id = 'member'").all();
-    if (results.length) {
-      seen++;
-      app.env.DB.batch = batch;
-      assert.equal(await status(app, "member", closed), 404);
-      throw new Error("the restore stops here");
-    }
+    await after(batch);
     return out;
   };
-  await importing(app, { entries: [mk("member"), mk("card")], subjects: [sub("card", "pip")], links: [aboutLink("member", "card")] });
-  assert.equal(seen, 1);
-  assert.equal(await status(app, "member", closed), 404);
+}
+
+test("a member is hidden after every single batch of a restore, also of the last page", async () => {
+  const app = await createApp();
+  const closed = await device(app, { allowPrivate: false });
+  const { hiddenIds } = await import("../subjects/private.js");
+  const seen = [];
+  onBatch(app, {
+    after: async () => {
+      const stored = (await rows(app, "SELECT id FROM memories WHERE id = 'member'")).length;
+      if (stored) seen.push((await hiddenIds(app.env.DB, ["member"], { kind: "device", id: closed.id })).has("member"));
+    },
+  });
+  const doc = { entries: [mk("member"), mk("shared"), mk("card")], subjects: [sub("shared", "cottage", { scope: "shared" }), sub("card", "pip")], links: [aboutLink("member", "card"), aboutLink("member", "shared", { made_by: "system", confidence: 1 })] };
+  assert.equal((await importing(app, doc)).status, 200);
+  assert.ok(seen.length >= 3, "the check ran after the member, the links and the subjects");
+  assert.deepEqual(seen.filter((h) => !h), []);
+});
+
+test("a slug that is taken while the restore runs refuses it, and the card is not stored", async () => {
+  const app = await createApp();
+  let batches = 0;
+  // The first batch is the check of the document. The slug goes before the second.
+  onBatch(app, { before: async () => void (++batches === 2 && (await addSubject(app, { slug: "pip" }))) });
+  const res = await importing(app, { entries: [mk("m1"), mk("card")], subjects: [sub("card", "pip")], links: [aboutLink("m1", "card")] });
+  assert.deepEqual([res.status, res.json.code], [409, "private_subject"]);
+  assert.deepEqual(await rows(app, "SELECT id FROM memories WHERE id IN ('m1', 'card')"), []);
+});
+
+test("a database that is busy while a private card goes in is a server error, not a bad document", async () => {
+  const app = await createApp();
+  let batches = 0;
+  onBatch(app, { before: async () => { if (++batches === 2) throw new Error("D1_ERROR: overloaded"); } });
+  const res = await importing(app, { entries: [mk("card")], subjects: [sub("card", "pip")] });
+  assert.ok(res.status >= 500, String(res.status));
 });
 
 test("a device comes back only after the rest of the restore is done", async () => {
@@ -233,4 +285,39 @@ test("a memory that replaces one a closed device may read stays readable, whoeve
   const { json } = await put(app, NEW_FACT, {}, { token: closed.token });
   assert.equal(json.replaced?.id, old.id);
   assert.equal(await status(app, json.id, closed), 200);
+});
+
+test("a memory that replaces a private one and names another private subject does not take the shared link along", async () => {
+  const app = await createApp({ env: ON });
+  scriptModel(app.env.AI, { ...QUIET });
+  const closed = await device(app, { allowPrivate: false });
+  const first = await addSubject(app, { slug: "first-secret", scope: "private" });
+  const open = await addSubject(app, { slug: "open-work" });
+  const old = (await put(app, OLD_FACT)).json;
+  await about(app, old.id, first);
+  await about(app, old.id, open);
+  const pip = await addSubject(app, { slug: "pip", kind: "pet", name: "Pip", scope: "private" });
+  scriptModel(app.env.AI, { ...QUIET, "contradiction-detect": { match: 1 }, "contradiction-confirm": NEW_WINS });
+  const text = `${NEW_FACT} Pip was there.`;
+  const { json } = await put(app, text);
+  assert.equal(json.replaced?.id, old.id);
+  assert.deepEqual((await rows(app, "SELECT target_id FROM links WHERE source_id = ? AND link_type = 'about'", json.id)).map((l) => l.target_id).sort(), [first, pip].sort());
+  assert.equal(await status(app, json.id, closed), 404);
+});
+
+test("when the private subjects cannot be read nothing is saved, and a store without any saves as always", async () => {
+  for (const scope of ["private", "shared"]) {
+    const app = await createApp({ env: ON });
+    scriptModel(app.env.AI, { ...QUIET });
+    await addSubject(app, { slug: "pip", kind: "pet", name: "Pip", scope });
+    const prepare = app.env.DB.prepare.bind(app.env.DB);
+    app.env.DB.prepare = (sql) => {
+      if (/FROM subjects/.test(sql) && /aliases/.test(sql)) throw new Error("D1_ERROR: overloaded");
+      return prepare(sql);
+    };
+    const res = await put(app, "Pip is on a strict diet from the vet.");
+    app.env.DB.prepare = prepare;
+    const stored = (await rows(app, "SELECT id FROM memories WHERE content LIKE '%strict diet%'")).length;
+    assert.deepEqual([res.status, stored], scope === "private" ? [503, 0] : [res.status, 1], scope);
+  }
 });
