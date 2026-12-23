@@ -53,7 +53,7 @@ export function auditRow(now, { route, ok, how, ids, started }) {
 }
 
 /**
- * Blank one card in one batch. No ifUpdatedAt, and the caller tries again after a lost race: a privacy clear must not lose to an edit that landed a moment before.
+ * Blank one card in one batch. An edit that lands while it runs makes it fail with lost_race and is not blanked unread: a strict caller then fails its request, and the nightly step looks again.
  * @returns {Promise<void>}
  */
 async function blank(env, { now, store }, card, why, ids) {
@@ -106,8 +106,7 @@ async function clearCards(env, cards, { now, ctx, why, ids = [], room = () => tr
   for (const card of cards) {
     if (!room()) break;
     try {
-      const once = () => blank(env, { now, store }, card, why, ids);
-      await once().catch((err) => (err?.code === "lost_race" ? once() : Promise.reject(err)));
+      await blank(env, { now, store }, card, why, ids);
       done.push(card.id);
       // The vectors of the questions are not in the key rows any more, so nothing else would ever delete them.
       const vectors = JSON.parse(card.qvec ?? "[]").filter((v) => typeof v === "string" && vectorIdFits(v));

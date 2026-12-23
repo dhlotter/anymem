@@ -70,7 +70,7 @@ test("a build that writes the same text again does not make the history forget w
   assert.equal(await historyHolds(app, card, /12 kilos/), false);
 });
 
-test("a clear that loses a race is tried again, so the text goes with the forget", async () => {
+test("a clear that loses a race to an edit blanks nothing and refuses the forget, which works when it is sent again", async () => {
   const { app, card, ids } = await builtCard();
   const { prepare, batch } = app.env.DB;
   let armed = false, lost = 0;
@@ -86,8 +86,11 @@ test("a clear that loses a race is tried again, so the text goes with the forget
     }
     return batch.call(app.env.DB, list);
   };
-  assert.equal((await post(app, "/forget", { id: ids[0] })).status, 200);
+  assert.equal((await post(app, "/forget", { id: ids[0] })).json.code, "lost_race");
   assert.equal(lost, 1);
+  assert.match((await row(app, card)).body, /12 kilos/);
+  assert.equal((await row(app, ids[0])).deleted_at, null);
+  assert.equal((await post(app, "/forget", { id: ids[0] })).status, 200);
   assert.doesNotMatch((await row(app, card)).body, /12 kilos/);
 });
 
@@ -385,4 +388,35 @@ test("a private subject that turns shared while the memory is saved does not mak
     assert.equal(turnedNow, true);
     assert.equal(await status(app, json.id, closed), 404);
   }
+});
+
+test("a replacement of a private memory stays hidden when the subject its text names turns shared while it is saved", async () => {
+  const app = await createApp({ env: ON });
+  scriptModel(app.env.AI, { ...QUIET });
+  const closed = await device(app, { allowPrivate: false });
+  const first = await addSubject(app, { slug: "first-secret", scope: "private" });
+  const old = (await put(app, OLD_FACT)).json;
+  await about(app, old.id, first);
+  const pip = await addSubject(app, { slug: "pip", kind: "pet", name: "Pip", scope: "private" });
+  scriptModel(app.env.AI, { ...QUIET, "contradiction-detect": { match: 1 }, "contradiction-confirm": NEW_WINS });
+  const { prepare } = app.env.DB;
+  let turned = false;
+  // The insert is prepared after the match and run a moment later.
+  app.env.DB.prepare = (sql) => {
+    const made = prepare.call(app.env.DB, sql);
+    if (!turned && /^INSERT INTO memories/.test(sql)) {
+      turned = true;
+      const batch = app.env.DB.batch;
+      app.env.DB.batch = async (list) => {
+        app.env.DB.batch = batch;
+        await prepare.call(app.env.DB, "UPDATE subjects SET scope = 'shared' WHERE id = ?").bind(pip).run();
+        return batch.call(app.env.DB, list);
+      };
+    }
+    return made;
+  };
+  const { json } = await put(app, `${NEW_FACT} Pip was there.`);
+  assert.equal(turned, true);
+  assert.equal(json.replaced?.id, old.id);
+  assert.equal(await status(app, json.id, closed), 404);
 });
