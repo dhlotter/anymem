@@ -32,6 +32,7 @@ import { briefsOn, proposeOn } from "../subjects/auto.js";
 import { nameOf } from "../subjects/store.js";
 import { auditRow, CLEAR_COST, CLEARED, clearIneligible, DROP_BUILT_TEXT_SQL } from "../subjects/clear.js";
 import { indexMemories } from "../search/indexer.js";
+import { IN_PRIVATE } from "../subjects/private.js";
 
 export { CLEARED };
 
@@ -64,8 +65,8 @@ const PARALLEL = 4;
 // A deprecated memory is closed history, as recall treats it, so it never feeds a brief or counts as a member: the loser of a settled clash
 // drops out and the next build is from what is left.
 const MEMBER_LIVE = "m.deleted_at IS NULL AND m.valid_until IS NULL AND m.status NOT IN ('pending', 'deprecated')";
-// A memory that has an about link to a private subject.
-const IN_PRIVATE = "EXISTS (SELECT 1 FROM links l2 JOIN subjects p ON p.id = l2.target_id WHERE l2.source_id = m.id AND l2.link_type = 'about' AND p.scope = 'private')";
+// A memory a shared brief may not use.
+const PRIVATE_MEMBER = IN_PRIVATE("m.id");
 
 /** How many model calls in a row failed for a subject, read from its stale_reason. */
 export const failuresOf = (reason) => Number(/^model\.fail\.(\d+)$/.exec(reason ?? "")?.[1] ?? 0);
@@ -102,7 +103,7 @@ const PICKED = `newest <= ${NEWEST_MEMBERS} OR oldest <= ${OLDEST_MEMBERS}`;
 export const membersSql = (scope) =>
   `SELECT id, name, description, body, created_at, updated_at FROM (
      SELECT m.id, m.name, m.description, m.body, m.created_at, m.updated_at, ${NEWEST} AS newest, ${OLDEST} AS oldest FROM links l JOIN memories m ON m.id = l.source_id
-     WHERE l.target_id = ? AND l.link_type = 'about' AND ${MEMBER_LIVE}${scope === "private" ? "" : ` AND NOT ${IN_PRIVATE}`}
+     WHERE l.target_id = ? AND l.link_type = 'about' AND ${MEMBER_LIVE}${scope === "private" ? "" : ` AND NOT ${PRIVATE_MEMBER}`}
    ) WHERE ${PICKED} ORDER BY created_at DESC, id DESC`;
 
 export const textOf = (m) => [m.name, m.description, m.body].filter(Boolean).join("\n");
@@ -137,7 +138,7 @@ async function buildOne(env, { now, store }, subject, shown) {
   const { results } = await env.DB
     .prepare(
       `SELECT id, name, description, body, created_at, updated_at, deleted_at, valid_until, superseded_by, status FROM memories m
-       WHERE id IN (SELECT value FROM json_each(?)) AND EXISTS (SELECT 1 FROM links WHERE source_id = m.id AND target_id = ? AND link_type = 'about')${subject.scope === "private" ? "" : ` AND NOT ${IN_PRIVATE}`}`,
+       WHERE id IN (SELECT value FROM json_each(?)) AND EXISTS (SELECT 1 FROM links WHERE source_id = m.id AND target_id = ? AND link_type = 'about')${subject.scope === "private" ? "" : ` AND NOT ${PRIVATE_MEMBER}`}`,
     )
     .bind(JSON.stringify(shown.map((m) => m.id)), card)
     .all();
@@ -171,7 +172,7 @@ async function buildOne(env, { now, store }, subject, shown) {
         env.DB
           .prepare(
             `UPDATE memories SET updated_at = CASE WHEN EXISTS (SELECT 1 FROM memories m WHERE m.id IN (SELECT value FROM json_each(?))
-               AND (m.deleted_at IS NOT NULL OR m.valid_until IS NOT NULL OR m.superseded_by IS NOT NULL OR m.status IN ('pending', 'deprecated')${subject.scope === "private" ? "" : ` OR ${IN_PRIVATE}`})) THEN NULL ELSE updated_at END WHERE id = ?`,
+               AND (m.deleted_at IS NOT NULL OR m.valid_until IS NOT NULL OR m.superseded_by IS NOT NULL OR m.status IN ('pending', 'deprecated')${subject.scope === "private" ? "" : ` OR ${PRIVATE_MEMBER}`})) THEN NULL ELSE updated_at END WHERE id = ?`,
           )
           .bind(JSON.stringify(cited), card),
         env.DB.prepare(DROP_BUILT_TEXT_SQL).bind(card),
@@ -242,7 +243,7 @@ export async function briefsStep(env, { now, budget }) {
         `SELECT sid, id, updated_at FROM (
            SELECT l.target_id AS sid, m.id AS id, m.updated_at AS updated_at, ${NEWEST} AS newest, ${OLDEST} AS oldest
            FROM links l JOIN subjects s ON s.id = l.target_id AND s.status IN ('active', 'stale') JOIN memories m ON m.id = l.source_id
-           WHERE l.link_type = 'about' AND ${MEMBER_LIVE} AND (s.scope = 'private' OR NOT ${IN_PRIVATE})
+           WHERE l.link_type = 'about' AND ${MEMBER_LIVE} AND (s.scope = 'private' OR NOT ${PRIVATE_MEMBER})
          ) WHERE ${PICKED}`,
       ),
     ])

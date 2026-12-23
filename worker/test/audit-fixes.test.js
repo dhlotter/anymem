@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { SMALL_MODEL } from "../ai.js";
 import { briefsStep } from "../cron/briefs.js";
 import { countedEnv, createBudget } from "../cron/budget.js";
+import { indexMemories } from "../search/indexer.js";
 import { createApp } from "./helpers/app.js";
 import { DAY, dump, restore, row, rows, seed, storeOf } from "./helpers/maintenance.js";
 import { about, addSubject, device } from "./helpers/subjects.js";
@@ -476,4 +477,119 @@ test("a replacement of a private memory stays hidden when the subject its text n
   assert.equal(turned, true);
   assert.equal(json.replaced?.id, old.id);
   assert.equal(await status(app, json.id, closed), 404);
+});
+
+test("a shared card that cites a member of a private subject is hidden from a closed device until its brief is cleared", async () => {
+  const { app, card, ids } = await builtCard();
+  await indexMemories(app.env, ids, () => app.clock.t);
+  const closed = await device(app, { allowPrivate: false });
+  const open = await device(app, { allowPrivate: true });
+  const seen = async (d) => {
+    const call = (path, opts = {}) => app.call(path, { token: d.token, ...opts });
+    return {
+      entry: (await call(`/entry?id=${card}`)).status,
+      history: (await call(`/history?id=${card}`)).status,
+      subject: (await call("/subject?slug=pip")).status,
+      listed: (await call("/subjects")).json.subjects.some((s) => s.id === card),
+      bySlug: /12 kilos/.test((await call("/recall?subject=pip")).json.subject?.brief),
+      byQuery: (await call("/recall?query=Pip%20is%20a%20beagle")).json.subjects.some((x) => /12 kilos/.test(x.brief)),
+    };
+  };
+  const all = { entry: 200, history: 200, subject: 200, listed: true };
+  assert.deepEqual(await seen(closed), { ...all, bySlug: true, byQuery: true });
+  // The state between the link and the clear, or after a clear that failed.
+  const secret = await addSubject(app, { slug: "secret", scope: "private" });
+  await app.env.DB.prepare("INSERT INTO links (source_id, target_id, link_type, created_at, made_by) VALUES (?, ?, 'about', 1, 'system')").bind(ids[0], secret).run();
+  assert.deepEqual(await seen(closed), { entry: 404, history: 404, subject: 404, listed: false, bySlug: false, byQuery: false });
+  assert.deepEqual(await seen(open), { ...all, bySlug: true, byQuery: true });
+  const { clearIneligible } = await import("../subjects/clear.js");
+  assert.deepEqual(await clearIneligible(app.env, { now: () => app.clock.t }), [card]);
+  assert.deepEqual(await seen(closed), { ...all, bySlug: false, byQuery: false });
+});
+
+test("a clear that follows a change leaves the brief alone when the change was taken back before the write", async () => {
+  const { app, card, ids } = await builtCard();
+  const { clearCiting } = await import("../subjects/clear.js");
+  const secret = await addSubject(app, { slug: "secret", scope: "private" });
+  await about(app, ids[1], secret);
+  await build(app);
+  await app.env.DB.prepare("INSERT INTO links (source_id, target_id, link_type, created_at, made_by) VALUES (?, ?, 'about', 1, 'system')").bind(ids[0], secret).run();
+  const race = duringClear(app, () => app.env.DB.prepare("DELETE FROM links WHERE source_id = ? AND target_id = ?").bind(ids[0], secret).run());
+  assert.deepEqual(await clearCiting(app.env, { ids: [ids[0]], now: () => app.clock.t, sharedOnly: true, after: true, why: "member.private" }), []);
+  assert.equal(race.ran, 1);
+  assert.match((await row(app, card)).body, /12 kilos/);
+});
+
+test("a clear with a limit of zero blanks nothing", async () => {
+  const { app, card, ids } = await builtCard();
+  const { clearIneligible } = await import("../subjects/clear.js");
+  await app.env.DB.prepare("UPDATE memories SET deleted_at = 1 WHERE id = ?").bind(ids[0]).run();
+  assert.deepEqual(await clearIneligible(app.env, { now: () => app.clock.t, limit: 0 }), []);
+  assert.match((await row(app, card)).body, /12 kilos/);
+});
+
+test("recall by subject hides a shared card that itself belongs only to a private subject", async () => {
+  const app = await createApp({ env: ON });
+  const closed = await device(app, { allowPrivate: false });
+  const secret = await addSubject(app, { slug: "secret", scope: "private" });
+  const card = await addSubject(app, { slug: "pip", kind: "pet", name: "Pip" });
+  const found = async (d) => (await app.call("/recall?subject=pip", { token: d?.token })).status;
+  assert.equal(await found(closed), 200);
+  await about(app, card, secret);
+  assert.equal(await found(closed), 404);
+  assert.equal(await found(), 200);
+});
+
+test("a shared brief that cites the card of a subject goes when that subject turns private, and is not built from it again", async () => {
+  const app = await createApp({ env: ON });
+  const closed = await device(app, { allowPrivate: false });
+  const other = await addSubject(app, { slug: "vet", brief: "The vet code is 4711." });
+  const card = await addSubject(app, { slug: "pip", kind: "pet", name: "Pip" });
+  await about(app, other, card);
+  await about(app, await seed(app, { name: "breed", text: "Pip is a beagle." }), card);
+  copyingModel(app);
+  assert.equal((await build(app)).built > 0, true);
+  assert.match((await row(app, card)).body, /4711/);
+  // The state right after the scope changed: the card is hidden until its brief is gone.
+  await app.env.DB.prepare("UPDATE subjects SET scope = 'private' WHERE id = ?").bind(other).run();
+  assert.equal(await status(app, card, closed), 404);
+  await app.env.DB.prepare("UPDATE subjects SET scope = 'shared' WHERE id = ?").bind(other).run();
+  assert.equal((await post(app, "/subject/update", { slug: "vet", scope: "private" })).status, 200);
+  assert.doesNotMatch((await row(app, card)).body, /4711/);
+  assert.equal(await status(app, card, closed), 200);
+  await build(app);
+  assert.match((await row(app, card)).body, /beagle/);
+  assert.doesNotMatch((await row(app, card)).body, /4711/);
+});
+
+test("a read that races a clear never returns the text the clear took away", async () => {
+  for (const path of ["/entry?id=", "/history?id=", "/subject?id="]) {
+    const { app, card, ids } = await builtCard();
+    const { clearIneligible } = await import("../subjects/clear.js");
+    const closed = await device(app, { allowPrivate: false });
+    const secret = await addSubject(app, { slug: "secret", scope: "private" });
+    await app.env.DB.prepare("INSERT INTO links (source_id, target_id, link_type, created_at, made_by) VALUES (?, ?, 'about', 1, 'system')").bind(ids[0], secret).run();
+    const { prepare } = app.env.DB;
+    let cleared = false;
+    // The clear commits right before the first question whether the device may see the card.
+    app.env.DB.prepare = (sql) => {
+      const made = prepare.call(app.env.DB, sql);
+      if (cleared || !sql.startsWith("SELECT j.value AS id FROM json_each(?) j WHERE NOT")) return made;
+      return {
+        bind: (...args) => ({
+          all: async () => {
+            cleared = true;
+            await clearIneligible(app.env, { now: () => app.clock.t });
+            return made.bind(...args).all();
+          },
+        }),
+      };
+    };
+    const res = await app.call(path + card, { token: closed.token });
+    assert.equal(cleared, true);
+    // The history lists versions without their text, so there the version that held the brief is what must be gone.
+    const left = await rows(app, "SELECT seq FROM memory_versions WHERE memory_id = ?", card);
+    if (path.startsWith("/history")) assert.deepEqual(res.json.versions.map((v) => v.seq).sort(), left.map((v) => v.seq).sort());
+    assert.doesNotMatch(JSON.stringify(res.json), /12 kilos/);
+  }
 });

@@ -3,7 +3,7 @@ import { cleanLabel } from "../audit.js";
 import { badRequest, flag, forbidden, HttpError, intParam, json, notFound, readJson } from "../http.js";
 import { indexMemories } from "../search/indexer.js";
 import { clearBeforeLink, clearCiting } from "../subjects/clear.js";
-import { canSee, hiddenIds } from "../subjects/private.js";
+import { canSee, hiddenIds, readVisible } from "../subjects/private.js";
 import { REASONS, screenExplicit } from "../write/screen.js";
 import { adminHeld, adminOnlyMessage, adminOnlyTags, liftHashtags, LINK_TYPES, normalizeTags, parseFrontmatter, RESERVED_LINK_TYPES, STATUSES, TYPES } from "./parse.js";
 import { createStore, ORIGINS, SORTS } from "./store.js";
@@ -60,9 +60,9 @@ export async function getEntry({ env, url, now, memoryIds, actor }) {
   const version = intParam(url, "version", { min: 1, max: MAX_INT });
   const trash = flag(url, "deleted");
   const store = createStore(env.DB, now);
-  const entry = version === undefined ? await store.get(id, { trash }) : await store.getVersion(id, version, { trash });
+  const entry = await readVisible(env.DB, id, actor, () => (version === undefined ? store.get(id, { trash }) : store.getVersion(id, version, { trash })));
   // A memory the device may not see is a 404, the same as one that does not exist.
-  if (!entry || !(await canSee(env.DB, id, actor))) throw notFound(version === undefined ? "No memory with that id." : "No such memory or version.");
+  if (!entry) throw notFound(version === undefined ? "No memory with that id." : "No such memory or version.");
   memoryIds.push(id);
   // The id of a hidden memory that replaced this one is not shown either.
   if (entry.superseded_by && (await hiddenIds(env.DB, [entry.superseded_by], actor)).has(entry.superseded_by)) entry.superseded_by = null;
@@ -167,7 +167,7 @@ const byId = (method) =>
     const entry = await createStore(env.DB, now)[method](id);
     indexLater(c, id);
     // An undo that closes a memory cannot be known before it runs, so it clears after. A failure is an error for the person, and the nightly step is the backup.
-    if (method !== "softDelete" && (entry.deleted_at !== null || entry.valid_until !== null)) await clearCiting(env, { ids: [id], now, ctx: c.ctx, why: "member.gone", strict: true });
+    if (method !== "softDelete" && (entry.deleted_at !== null || entry.valid_until !== null)) await clearCiting(env, { ids: [id], now, ctx: c.ctx, after: true, why: "member.gone", strict: true });
     return json({ ok: true, entry });
   };
 
@@ -181,8 +181,8 @@ export const undo = byId("undo");
 /** GET /history?id= */
 export async function history({ env, url, now, memoryIds, actor }) {
   const id = idOf(url.searchParams.get("id"));
-  const versions = await createStore(env.DB, now).history(id);
-  if (!versions || !(await canSee(env.DB, id, actor))) throw notFound("No memory with that id.");
+  const versions = await readVisible(env.DB, id, actor, () => createStore(env.DB, now).history(id));
+  if (!versions) throw notFound("No memory with that id.");
   memoryIds.push(id);
   return json({ ok: true, id, versions });
 }
@@ -203,7 +203,7 @@ export async function link(c) {
   // before the link is stored (a failure stops the link), and once more after it, for a brief that was built in between.
   const toPrivate = type === "about" && (await clearBeforeLink(env, { source, target, now, ctx: c.ctx }));
   const { created } = await createStore(env.DB, now).link(source, target, type);
-  if (toPrivate) await clearCiting(env, { ids: [source], now, ctx: c.ctx, sharedOnly: true, why: "member.private", strict: true });
+  if (toPrivate) await clearCiting(env, { ids: [source], now, ctx: c.ctx, sharedOnly: true, after: true, why: "member.private", strict: true });
   return json({ ok: true, created });
 }
 

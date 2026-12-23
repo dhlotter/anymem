@@ -6,7 +6,7 @@ import { embedTexts } from "./embed.js";
 import { keywordSearch } from "./fts.js";
 import { cleanQuery } from "./query.js";
 import { minRerank, minSimilarity, RARE_IDF, ruleChecks } from "./relevance.js";
-import { hiddenIds, mayBeRestricted, SEES_PRIVATE_SQL, visibleOnly } from "../subjects/private.js";
+import { hiddenIds, hiddenWhere, mayBeRestricted, visibleOnly } from "../subjects/private.js";
 import { nameOf } from "../subjects/store.js";
 
 export const RRF_K = 60;
@@ -228,14 +228,14 @@ const subjectOf = (row) => {
   return { id: row.id, slug: row.slug, name: nameOf(row), kind: row.kind, brief: (notesLine(fields) + row.body.trim()).trim(), fields };
 };
 
-// A subject card as a row: the subject, its card memory, and for a device without allow_private only a shared subject.
+// A subject card as a row: the subject and its card memory. For a device the private rule decides which cards it may see. It is asked about m.id, because the rule has an s of its own.
 const CARD = "SELECT s.id, s.slug, s.kind, s.fields, m.description, m.body FROM subjects s JOIN memories m ON m.id = s.id WHERE m.deleted_at IS NULL";
-const sharedOnly = (actor) => (mayBeRestricted(actor) ? { sql: ` AND (s.scope <> 'private' OR ${SEES_PRIVATE_SQL})`, args: [actor.id] } : { sql: "", args: [] });
+const visibleCards = (actor) => (mayBeRestricted(actor) ? { sql: ` AND NOT ${hiddenWhere("m.id")}`, args: [actor.id] } : { sql: "", args: [] });
 
 /** The cards of the active or stale subjects the given memories are about, one row per about link. One query. */
 async function cardRowsFor(db, ids, actor) {
   if (!ids.length) return [];
-  const gate = sharedOnly(actor);
+  const gate = visibleCards(actor);
   const { results } = await db
     .prepare(`SELECT c.*, l.source_id AS via FROM (${CARD} AND s.status IN ('active', 'stale')${gate.sql}) c JOIN links l ON l.target_id = c.id AND l.link_type = 'about' WHERE l.source_id IN (SELECT value FROM json_each(?))`)
     .bind(...gate.args, JSON.stringify(ids))
@@ -266,7 +266,7 @@ function subjectsFor(cardRows, results) {
  * @returns {Promise<{subject: any, results: any[]} | null>} null when there is no such subject for this caller
  */
 export async function recallSubject(env, { slug, topK, actor }) {
-  const gate = sharedOnly(actor);
+  const gate = visibleCards(actor);
   const card = await env.DB.prepare(`${CARD} AND s.status <> 'proposed' AND m.status <> 'pending' AND s.slug = ?${gate.sql}`).bind(slug, ...gate.args).first();
   if (!card) return null;
   const { results: rows } = await env.DB

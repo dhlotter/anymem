@@ -24,6 +24,7 @@ Subjects are made in session. You and your agent decide what is a subject, and t
 17. **A restore hides before it shows.** Private subjects and the links to them go in with the memories they hide, not with the last page. A private subject or a proposal that cannot be stored refuses the import with 409 `private_subject`, and a malformed link is refused before the first write. Devices come back last. `migrate_v1_to_v2.py load` sends each page what it needs.
 18. **A new memory of a private subject is hidden from its first moment.** The link is stored with the memory, not after the reply, and a memory that replaces a private one joins the same private subjects. When the private subjects cannot be read, the write is refused with 503 `subjects_unavailable`.
 19. **A quoted speaker label is not a speaker.** A line starting with `USER:` or `ASSISTANT:` inside a message no longer makes quoted text read as your own words when facts are checked against what you said.
+20. **A brief is hidden while it waits to be cleared.** When a memory joins a private subject, a shared card whose brief cites it is hidden from a closed device from that moment until the brief is gone, also when an edit keeps the clear from finishing. A clear that follows a change is skipped when the change was taken back first, so a good brief and its history stay.
 
 ## [2.4.0] 2026-12-07
 

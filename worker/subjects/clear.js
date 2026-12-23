@@ -16,12 +16,13 @@ import { createStore, FTS_INSERT } from "../memory/store.js";
 import { vectorIdFits } from "../search/chunk.js";
 import { indexMemories } from "../search/indexer.js";
 import { withBrief } from "./brief.js";
+import { IN_PRIVATE } from "./private.js";
 
 /** The stale_reason of a subject whose brief was blanked because the members it came from changed. */
 export const CLEARED = "members_changed";
 /** At most this many cards are blanked in one nightly pass, so the pass stays inside its budget. The next night does the rest. */
 export const MAX_CLEARS = 20;
-/** ponytail: one card is tried this many times when edits keep landing on it, then a strict caller fails and the others leave it to the nightly step. Hide the brief on reads if that is ever seen. */
+/** One card is tried this many times when edits keep landing on it. Then a strict caller fails, and the others leave it to the nightly step: until then the private rule hides a card that cites a private member. */
 const MAX_TRIES = 3;
 /** What blanking one card costs: the read of the card, and the one batch that writes it. Removing the question vectors and indexing come after. */
 export const CLEAR_COST = 2;
@@ -35,9 +36,6 @@ export const DROP_BUILT_TEXT_SQL = `DELETE FROM memory_versions WHERE memory_id 
   AND json_extract(snapshot, '$.updated_at') >= (SELECT MIN(created_at) FROM links WHERE source_id = memory_versions.memory_id AND link_type = 'derived_from')`;
 // The ids of the vectors the model's questions about a card have, read with the card.
 const QUESTION_VECTORS = (c) => `(SELECT json_group_array(k.vector_id) FROM memory_keys k WHERE k.memory_id = ${c} AND k.key_type = 'question' AND k.vector_id IS NOT NULL)`;
-
-// A memory (alias) that has an about link to a private subject.
-const IN_PRIVATE = (m) => `EXISTS (SELECT 1 FROM links x JOIN subjects p ON p.id = x.target_id WHERE x.source_id = ${m} AND x.link_type = 'about' AND p.scope = 'private')`;
 
 /** The audit row of one system action on a subject. The script column keeps letters, digits and . : - only, so the check names use dots. */
 export function auditRow(now, { route, ok, how, ids, started }) {
@@ -59,7 +57,7 @@ export function auditRow(now, { route, ok, how, ids, started }) {
  * @typedef {{sql: string, binds: any[]}} Due
  */
 const read = async (db, due, { id, limit } = {}) =>
-  (await db.prepare(`SELECT * FROM (${due.sql})${id ? " WHERE id = ?" : ""} ORDER BY id${limit ? " LIMIT ?" : ""}`).bind(...due.binds, ...(id ? [id] : []), ...(limit ? [limit] : [])).all()).results;
+  (await db.prepare(`SELECT * FROM (${due.sql})${id ? " WHERE id = ?" : ""} ORDER BY id${limit === undefined ? "" : " LIMIT ?"}`).bind(...due.binds, ...(id ? [id] : []), ...(limit === undefined ? [] : [limit])).all()).results;
 
 /**
  * Blank one card in one batch. The card must be as it was read and must still be due, both checked in the batch, so an edit that landed
@@ -78,7 +76,7 @@ async function blank(env, { now, store }, due, card, why, ids) {
     reason: "brief",
     quiet: true,
     extra: [
-      env.DB.prepare(`UPDATE memories SET updated_at = CASE WHEN id IN (SELECT id FROM (${due.sql})) THEN updated_at ELSE NULL END WHERE id = ?`).bind(...due.binds, card.id),
+      env.DB.prepare(`UPDATE memories SET updated_at = CASE WHEN EXISTS (SELECT 1 FROM (${due.sql}) due WHERE due.id = memories.id) THEN updated_at ELSE NULL END WHERE id = ?`).bind(...due.binds, card.id),
       env.DB.prepare("DELETE FROM links WHERE source_id = ? AND link_type = 'derived_from'").bind(card.id),
       // Every earlier version whose text is not empty holds some brief, the one just replaced included (it is written in this batch, before
       // these statements). The history shows the versions that are left, and an earlier version cannot be read back to get the text.
@@ -126,9 +124,9 @@ async function clearCards(env, due, cards, { now, ctx, why, ids = [], room = () 
           await blank(env, { now, store }, due, card, why, ids);
           break;
         } catch (err) {
-          if (err?.status !== 409 || tries === MAX_TRIES) throw err;
+          if (err?.status !== 409 || tries === MAX_TRIES || !room()) throw err;
           [card] = await read(env.DB, due, { id: card.id });
-          // Asked after the read, so a retry leaves the caller the same allowance as a first try.
+          // Asked again after the read, so a retry leaves the caller the same allowance as a first try.
           if (card && !room()) throw err;
         }
       }
@@ -152,24 +150,26 @@ async function clearCards(env, due, cards, { now, ctx, why, ids = [], room = () 
 }
 
 // The cards that cite these memories (ids is a JSON list). With a target, only when that subject is private.
-const citing = (ids, { sharedOnly, target }) => ({
-  sql: `SELECT DISTINCT s.id, s.slug, c.description, c.content, c.updated_at, ${QUESTION_VECTORS("s.id")} AS qvec FROM links l JOIN subjects s ON s.id = l.source_id JOIN memories c ON c.id = s.id
-       WHERE l.link_type = 'derived_from' AND l.target_id IN (SELECT value FROM json_each(?))${sharedOnly ? " AND s.scope <> 'private'" : ""}${target ? " AND EXISTS (SELECT 1 FROM subjects WHERE id = ? AND scope = 'private')" : ""}`,
+// With after the change has already happened, so a card is due only while the memory may really not feed it: a change that was taken back
+// before the write leaves the brief alone.
+const citing = (ids, { sharedOnly, target, after }) => ({
+  sql: `SELECT DISTINCT s.id, s.slug, c.description, c.content, c.updated_at, ${QUESTION_VECTORS("s.id")} AS qvec FROM links l JOIN subjects s ON s.id = l.source_id JOIN memories c ON c.id = s.id LEFT JOIN memories m ON m.id = l.target_id
+       WHERE l.link_type = 'derived_from' AND l.target_id IN (SELECT value FROM json_each(?))${after ? ` AND (m.status = 'deprecated' OR ${NOT_ALLOWED})` : ""}${sharedOnly ? " AND s.scope <> 'private'" : ""}${target ? " AND EXISTS (SELECT 1 FROM subjects WHERE id = ? AND scope = 'private')" : ""}`,
   binds: [ids, ...(target ? [target] : [])],
 });
 
 /**
  * Blank every card that cites one of these memories. Call it before a memory is forgotten or replaced, and after it is linked to a
  * private subject. With sharedOnly, a private subject's card is left alone, because a private card may hold text from a private
- * subject's members. Costs one read when no card cites them. With strict a card that cannot be blanked throws, so the request fails.
+ * subject's members. A caller that already made the change says after. Costs one read when no card cites them. With strict a card that cannot be blanked throws, so the request fails.
  * @param {{DB: any}} env
- * @param {{ids: string[], now: () => number, ctx?: {waitUntil: (p: Promise<any>) => void}, sharedOnly?: boolean, why?: string, room?: () => boolean, strict?: boolean}} f
+ * @param {{ids: string[], now: () => number, ctx?: {waitUntil: (p: Promise<any>) => void}, sharedOnly?: boolean, after?: boolean, why?: string, room?: () => boolean, strict?: boolean}} f
  * @returns {Promise<string[]>} the ids of the cards that were blanked
  */
-export async function clearCiting(env, { ids, now, ctx, sharedOnly = false, why = "member.gone", room, strict = false }) {
+export async function clearCiting(env, { ids, now, ctx, sharedOnly = false, after = false, why = "member.gone", room, strict = false }) {
   const list = [...new Set(ids)].filter((id) => typeof id === "string" && id);
   if (!list.length) return [];
-  const due = citing(JSON.stringify(list), { sharedOnly });
+  const due = citing(JSON.stringify(list), { sharedOnly, after });
   return clearCards(env, due, await read(env.DB, due), { now, ctx, why, ids: list.slice(0, 5), room, strict });
 }
 
@@ -190,10 +190,12 @@ export async function clearBeforeLink(env, { source, target, now, ctx }) {
   return isPrivate;
 }
 
+// Why a cited memory (m) may not feed a card (s) any more.
+const NOT_ALLOWED = `m.id IS NULL OR m.deleted_at IS NOT NULL OR m.valid_until IS NOT NULL OR (s.scope <> 'private' AND ${IN_PRIVATE("m.id")})`;
 // A cited memory that is gone, trashed, closed or (for a shared card) private. extra widens the test.
 const GONE = (extra) => `EXISTS (SELECT 1 FROM links l LEFT JOIN memories m ON m.id = l.target_id
   WHERE l.source_id = s.id AND l.link_type = 'derived_from'
-    AND (${extra === "1" ? "" : `${extra} OR `}m.id IS NULL OR m.deleted_at IS NOT NULL OR m.valid_until IS NOT NULL OR (s.scope <> 'private' AND ${IN_PRIVATE("m.id")})))`;
+    AND (${extra === "1" ? "" : `${extra} OR `}${NOT_ALLOWED}))`;
 
 /**
  * Find the cards that cite a memory that may no longer feed them, and blank them. A cited memory may not feed a card when it is

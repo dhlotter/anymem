@@ -6,7 +6,7 @@ import { badRequest, HttpError, json, notFound, readJson } from "../http.js";
 import { indexMemories } from "../search/indexer.js";
 import { REASONS, screenExplicit } from "../write/screen.js";
 import { clearCiting, clearIneligible } from "./clear.js";
-import { canSee, seesPrivate, SHED_MEMBERS_SQL, visibleOnly } from "./private.js";
+import { readVisible, seesPrivate, SHED_MEMBERS_SQL, visibleOnly } from "./private.js";
 import { createSubjectStore, KINDS, SCOPES, STATUSES } from "./store.js";
 
 /** Bring the search keys and vectors of the card up to date after the reply has gone. A failure leaves it marked for the nightly job. */
@@ -39,11 +39,11 @@ export async function createSubject(c) {
   return json({ ok: true, subject });
 }
 
-/** The members of a subject that has just become private stop being readable through anything shared. */
+/** The members of a subject that has just become private, and its card, stop being readable through anything shared. */
 async function hideMembers({ env, ctx, now }, id) {
   await env.DB.prepare(SHED_MEMBERS_SQL).bind(id, id).run();
   const { results } = await env.DB.prepare("SELECT source_id FROM links WHERE target_id = ? AND link_type = 'about'").bind(id).all();
-  await clearCiting(env, { ids: results.map((r) => r.source_id), now, ctx, sharedOnly: true, why: "member.private", strict: true });
+  await clearCiting(env, { ids: [id, ...results.map((r) => r.source_id)], now, ctx, sharedOnly: true, after: true, why: "member.private", strict: true });
 }
 
 /** POST /subject/update {id | slug, name?, kind?, brief?, fields?, aliases?, scope?, status?} */
@@ -115,7 +115,7 @@ export async function getSubject({ env, url, now, memoryIds, actor }) {
   if (!slug && !id) throw badRequest("slug or id is required.");
   const store = createSubjectStore(env.DB, now);
   const found = await store.idOf({ id, slug });
-  const subject = found && (await canSee(env.DB, found, actor)) ? await store.get(found, actor) : null;
+  const subject = found ? await readVisible(env.DB, found, actor, () => store.get(found, actor)) : null;
   if (!subject) throw notFound("No such subject.");
   memoryIds.push(subject.id);
   subject.members = await visibleOnly(env.DB, subject.members, actor);
