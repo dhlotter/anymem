@@ -66,6 +66,17 @@ export async function getCapsule(db, now) {
   return { ...built, etag };
 }
 
+// The ids of the cached sections, decoded. Looking for the id in the text of the body would miss one that JSON writes with an escape.
+const CACHED_IDS = "SELECT json_extract(s.value, '$.source_id') FROM capsule_cache c, json_each(c.body, '$.sections') s";
+
+/** The statements that drop the cache and stop a rebuild that is running from storing what it read. With an id the cache goes only when that memory is in the capsule or tagged for it. */
+export const dropCapsule = (db, id) => [
+  id === undefined
+    ? db.prepare("DELETE FROM capsule_cache WHERE id = 1")
+    : db.prepare(`DELETE FROM capsule_cache WHERE id = 1 AND (? IN (${CACHED_IDS}) OR EXISTS (SELECT 1 FROM memory_tags WHERE memory_id = ? AND tag = 'capsule:core'))`).bind(id, id),
+  db.prepare("INSERT INTO meta (key, value) VALUES (?, '1') ON CONFLICT (key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)").bind(GENERATION_KEY),
+];
+
 /**
  * Called after a write. Drops the cache when one of the written memories carries capsule:core now, or is in the cached
  * capsule (so removing the tag, forgetting or changing the status also counts). With no cache row a rebuild may be running,
@@ -80,15 +91,12 @@ export async function onChange(db, ids) {
   const hit = await db
     .prepare(
       `SELECT 1 AS hit FROM memory_tags WHERE tag = 'capsule:core' AND memory_id IN (SELECT value FROM json_each(?))
-       UNION ALL SELECT 1 FROM capsule_cache c, json_each(?) j WHERE instr(c.body, j.value) > 0 LIMIT 1`,
+       UNION ALL SELECT 1 FROM json_each(?) j WHERE j.value IN (${CACHED_IDS}) LIMIT 1`,
     )
     .bind(list, list)
     .first();
   if (!hit && (await db.prepare("SELECT 1 AS n FROM capsule_cache WHERE id = 1").first())) return false;
-  await db.batch([
-    db.prepare("DELETE FROM capsule_cache WHERE id = 1"),
-    db.prepare("INSERT INTO meta (key, value) VALUES (?, '1') ON CONFLICT (key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)").bind(GENERATION_KEY),
-  ]);
+  await db.batch(dropCapsule(db));
   return true;
 }
 

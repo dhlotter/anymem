@@ -13,6 +13,7 @@ def register(parser):
 
 def run(ns):
     mid = skill.resolve(ns.id)
-    api.request("POST", "/undo", {"id": mid}, timeout=30)
+    reply = api.request("POST", "/undo", {"id": mid}, timeout=30)
     print(f"reverted the last change to {mid}")
+    skill.note_pending(reply)
     return 0

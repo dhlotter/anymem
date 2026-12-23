@@ -13,6 +13,7 @@ def register(parser):
 
 def run(ns):
     mid = skill.resolve(ns.id, deleted=True)
-    api.request("POST", "/restore", {"id": mid}, timeout=30)
+    reply = api.request("POST", "/restore", {"id": mid}, timeout=30)
     print(f"{mid} is back")
+    skill.note_pending(reply)
     return 0

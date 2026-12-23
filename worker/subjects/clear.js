@@ -12,6 +12,7 @@
 // (rows, search text and vectors), and the card is indexed again, because its other vectors carry the old text. A pin does not protect a brief (text that must go goes), a retired subject is cleared too, and none of it
 // depends on SUBJECTS_AUTO or on SUBJECTS_BRIEFS, because the text may have been built under either earlier.
 import { auditStatement } from "../audit.js";
+import { dropCapsule } from "../capsule.js";
 import { createStore, FTS_INSERT } from "../memory/store.js";
 import { vectorIdFits } from "../search/chunk.js";
 import { indexMemories } from "../search/indexer.js";
@@ -85,6 +86,8 @@ async function blank(env, { now, store }, due, card, why, ids) {
       env.DB.prepare("DELETE FROM memory_fts WHERE memory_id = ?").bind(card.id),
       env.DB.prepare(FTS_INSERT).bind(card.id),
       env.DB.prepare("DELETE FROM memory_versions WHERE memory_id = ? AND TRIM(COALESCE(json_extract(snapshot, '$.body'), '')) <> ''").bind(card.id),
+      // A card can be a section of the capsule, whose cache holds its text. The request only names the memory it is about, not the card.
+      ...dropCapsule(env.DB, card.id),
       // A retired subject keeps its status, and the change time only moves when the status does, as everywhere else.
       env.DB
         .prepare(
@@ -149,12 +152,12 @@ async function clearCards(env, due, cards, { now, ctx, why, ids = [], room = () 
   return done;
 }
 
-// The cards that cite these memories (ids is a JSON list). With a target, only when that subject is private.
+// The cards that cite these memories (ids is a JSON list). With a target, only when that subject is private and both ends are live, so a link that will be refused clears nothing.
 // With after the change has already happened, so a card is due only while the memory may really not feed it: a change that was taken back
 // before the write leaves the brief alone.
 const citing = (ids, { sharedOnly, target, after }) => ({
   sql: `SELECT DISTINCT s.id, s.slug, c.description, c.content, c.updated_at, ${QUESTION_VECTORS("s.id")} AS qvec FROM links l JOIN subjects s ON s.id = l.source_id JOIN memories c ON c.id = s.id LEFT JOIN memories m ON m.id = l.target_id
-       WHERE l.link_type = 'derived_from' AND l.target_id IN (SELECT value FROM json_each(?))${after ? ` AND (m.status = 'deprecated' OR ${NOT_ALLOWED})` : ""}${sharedOnly ? " AND s.scope <> 'private'" : ""}${target ? " AND EXISTS (SELECT 1 FROM subjects WHERE id = ? AND scope = 'private')" : ""}`,
+       WHERE l.link_type = 'derived_from' AND l.target_id IN (SELECT value FROM json_each(?))${after ? ` AND (m.status = 'deprecated' OR ${NOT_ALLOWED})` : ""}${sharedOnly ? " AND s.scope <> 'private'" : ""}${target ? " AND m.deleted_at IS NULL AND EXISTS (SELECT 1 FROM subjects p JOIN memories pc ON pc.id = p.id WHERE p.id = ? AND p.scope = 'private' AND pc.deleted_at IS NULL)" : ""}`,
   binds: [ids, ...(target ? [target] : [])],
 });
 

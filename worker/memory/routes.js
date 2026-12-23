@@ -166,8 +166,12 @@ const byId = (method) =>
     if (method === "softDelete") await clearCiting(env, { ids: [id], now, ctx: c.ctx, why: "member.gone", strict: true });
     const entry = await createStore(env.DB, now)[method](id);
     indexLater(c, id);
-    // An undo that closes a memory cannot be known before it runs, so it clears after. A failure is an error for the person, and the nightly step is the backup.
-    if (method !== "softDelete" && (entry.deleted_at !== null || entry.valid_until !== null)) await clearCiting(env, { ids: [id], now, ctx: c.ctx, after: true, why: "member.gone", strict: true });
+    // An undo that closes or deprecates a memory cannot be known before it runs, so it clears after. The undo is stored by then, so a clear that
+    // fails is told in the reply and not as an error: sending the undo again would take it back. The nightly step does the rest.
+    if (method !== "softDelete" && (entry.deleted_at !== null || entry.valid_until !== null || entry.status === "deprecated")) {
+      const cleared = await clearCiting(env, { ids: [id], now, ctx: c.ctx, after: true, why: "member.gone", strict: true }).then(() => true, () => false);
+      if (!cleared) return json({ ok: true, entry, briefs: "pending" });
+    }
     return json({ ok: true, entry });
   };
 

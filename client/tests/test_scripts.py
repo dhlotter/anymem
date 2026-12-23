@@ -184,6 +184,11 @@ for script, args, path, body in (
     srv.replies[f"POST {path}"] = (200, {"ok": True, "entry": ENTRY, "created": True})
     rc, out, err = run(script, *args)
     check(f"{script} posts {path} with the full id", rc == 0 and last()[1] == path and last()[2] == body)
+for script in ("undo", "restore"):
+    check(f"{script} says nothing about briefs when none are pending", "brief" not in run(script, ID)[1])
+    srv.replies[f"POST /{script}"] = (200, {"ok": True, "entry": ENTRY, "briefs": "pending"})
+    rc, out, err = run(script, ID)
+    check(f"{script} is a success and says that a brief is cleared later", rc == 0 and "nightly run clears it" in out)
 # links: the fake Worker keeps them, so the three scripts are checked against each other
 ID3 = "5a5a5a5a-1111-4222-8333-444455556666"
 srv.replies.pop("POST /link")

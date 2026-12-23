@@ -109,3 +109,9 @@ def line(entry: dict) -> str:
     if entry.get("project"):
         bits.append(f"(project {clean(entry['project'])})")
     return "  ".join(bits)
+
+
+def note_pending(reply) -> None:
+    """The change is saved, but the Worker could not clear the briefs that cite the memory. Doing it again would not help."""
+    if isinstance(reply, dict) and reply.get("briefs") == "pending":
+        print("a brief still holds old text from this memory, the nightly run clears it")

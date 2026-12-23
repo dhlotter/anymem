@@ -41,7 +41,7 @@ The old addresses `#/browse` and `#/memory/ID` still work and land on Memories.
 The Links section lists every live link of the open memory, read from `GET /links`, grouped by type in the order of the closed type list (`about`, `part_of`, `owns`, `affects`, `decided`, `supersedes`, `contradicts`, `derived_from`, `about_person`, `related`). Each row names the other memory and opens it in the drawer, and says whether the link goes to it or comes from it. A link of an older type outside the list is shown under `related`.
 
 1. **Made by you or an agent.** A link saved by a person or an agent has a Remove button. It calls `POST /unlink`, and the toast has an Undo that adds the link again. A link of an older free text type has no Undo, because that type can no longer be added.
-2. **Made by the system.** A link the system made reads "made by the system, confidence 0.80". Its button is Not this. It calls `POST /unlink`, which also records the refusal, so the system never makes that link again. That cannot be undone from the drawer.
+2. **Made by the system.** A link the system made reads "made by the system, confidence 0.80". Its button is Not this. It calls `POST /unlink`, which also records the refusal, so the system never makes that link again. That cannot be undone from the drawer. The links from a brief to the memories it cites are kept until the brief goes, so there the button answers with an error.
 3. **Add a link.** The Link button opens a small form with the other memory's id and a type chosen from a list. The list leaves out `supersedes` and `derived_from`, which only the system writes.
 
 ## Subjects
